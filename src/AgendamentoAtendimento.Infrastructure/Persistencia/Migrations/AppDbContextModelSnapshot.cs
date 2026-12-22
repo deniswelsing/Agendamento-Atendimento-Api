@@ -17,7 +17,7 @@ namespace AgendamentoAtendimento.Infrastructure.Persistencia.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.11")
+                .HasAnnotation("ProductVersion", "8.0.34")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -2668,6 +2668,7 @@ namespace AgendamentoAtendimento.Infrastructure.Persistencia.Migrations
                         .HasColumnName("tenant_id");
 
                     b.Property<string>("TokenConvite")
+                        .IsConcurrencyToken()
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)")
                         .HasColumnName("token_convite");

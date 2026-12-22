@@ -58,7 +58,7 @@ dotnet test
 ## Migrations
 
 ```bash
-dotnet tool install --global dotnet-ef --version 8.0.11
+dotnet tool install --global dotnet-ef --version 8.0.34
 
 dotnet ef migrations add <Nome> \
   --project src/AgendamentoAtendimento.Infrastructure \
@@ -76,6 +76,7 @@ Migrations existentes:
 |---|---|
 | `Inicial` | 22 tabelas, índices e chaves do modelo inteiro |
 | `IndicesUnicosIgnoramExcluidos` | torna os 8 índices únicos parciais (`WHERE excluido = false`), para que um registro excluído logicamente não continue segurando a chave |
+| `IndicesPorEmail` | índices por e-mail em minúsculas em `usuarios` e `clientes`, para o login e a página pública |
 
 Em produção, deixe `Banco:AplicarMigrationsNoStartup: false` e rode
 `dotnet ef database update` (ou o script gerado por `dotnet ef migrations script`) no
