@@ -321,4 +321,30 @@ public class LembreteServiceTests : IAsyncLifetime
         Assert.Equal(0, enviados);
         Assert.Empty(_enviador.Enviadas);
     }
+
+    [Fact]
+    public async Task Sem_canal_o_log_nao_leva_dado_do_cliente()
+    {
+        var log = new LogEmMemoria();
+
+        await new EnviadorDeLembreteEmLog(log).EnviarAsync(
+            new MensagemDeLembrete("fulana@exemplo.com", "Assunto", "Oi, Fulana, às 14h", "https://x/p/a?codigo=ABC"),
+            default);
+
+        var linha = Assert.Single(log.Linhas);
+        Assert.Contains("f***@exemplo.com", linha);
+        Assert.DoesNotContain("ulana", linha);
+        Assert.DoesNotContain("codigo", linha);
+    }
+
+    private sealed class LogEmMemoria : Microsoft.Extensions.Logging.ILogger<EnviadorDeLembreteEmLog>
+    {
+        public List<string> Linhas { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Linhas.Add(formatter(state, exception));
+    }
 }

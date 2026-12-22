@@ -18,6 +18,10 @@ namespace AgendamentoAtendimento.Infrastructure.Persistencia.Seed;
 public static class DadosIniciais
 {
     public const string SlugDemo = "route-servicos";
+
+    /// <summary>A de `appsettings.Development.json`. Fora de desenvolvimento é recusada.</summary>
+    public const string SenhaDeDesenvolvimento = "Agendamento@2026";
+
     public const string EmailAdminDemo = "denis@routeservicos.com";
 
     /// <summary>Aplica as permissões já normalizadas pelo catálogo.</summary>

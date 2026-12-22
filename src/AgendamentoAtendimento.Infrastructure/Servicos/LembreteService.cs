@@ -38,11 +38,19 @@ public class EnviadorDeLembreteEmLog : IEnviadorDeLembrete
     public Task<(bool Entregue, string? Erro)> EnviarAsync(
         MensagemDeLembrete mensagem, CancellationToken ct)
     {
+        // Só o rastro. O corpo tem nome e horário do cliente, e o link desmarca o atendimento:
+        // nada disso é para quem lê log.
         _log.LogInformation(
-            "Lembrete para {Destino}: {Assunto} — {Corpo} {Link}",
-            mensagem.Destino, mensagem.Assunto, mensagem.Corpo, mensagem.LinkDeConfirmacao);
+            "Lembrete sem canal de envio configurado, para {Destino}.", Mascarar(mensagem.Destino));
 
         return Task.FromResult((true, (string?)null));
+    }
+
+    /// <summary>"fulana@dominio.com" vira "f***@dominio.com".</summary>
+    private static string Mascarar(string destino)
+    {
+        var arroba = destino.LastIndexOf('@');
+        return arroba > 0 ? $"{destino[0]}***{destino[arroba..]}" : "***";
     }
 }
 

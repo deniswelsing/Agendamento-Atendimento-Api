@@ -225,8 +225,20 @@ await using (var escopo = app.Services.CreateAsyncScope())
 
     if (app.Configuration.GetValue("Banco:SemearDemo", false))
     {
-        var senha = app.Configuration["Banco:SenhaDemo"] ?? "Agendamento@2026";
-        await DadosIniciais.GarantirTenantDemoAsync(db, contexto, senha);
+        // A senha vem sempre da configuração. A de desenvolvimento está no repositório, que é
+        // público: fora de lá ela não serve, e sem outra a empresa de demonstração não nasce.
+        var senha = app.Configuration["Banco:SenhaDemo"];
+        if (string.IsNullOrWhiteSpace(senha)
+            || (!app.Environment.IsDevelopment() && senha == DadosIniciais.SenhaDeDesenvolvimento))
+        {
+            app.Logger.LogError(
+                "Banco:SemearDemo está ligado, mas falta uma senha própria em Banco:SenhaDemo "
+                + "(variável de ambiente Banco__SenhaDemo). Os dados de demonstração não foram criados.");
+        }
+        else
+        {
+            await DadosIniciais.GarantirTenantDemoAsync(db, contexto, senha);
+        }
     }
 }
 

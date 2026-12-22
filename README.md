@@ -34,7 +34,8 @@ dotnet run --project src/AgendamentoAtendimento.Api
 ```
 
 Em `Development` a API aplica as migrations no start e semeia um tenant de demonstração
-(`Banco:SemearDemo`). Swagger em `/swagger`, health check em `/health`.
+(`Banco:SemearDemo`). Fora de `Development`, semear exige uma senha própria em
+`Banco__SenhaDemo`; sem ela a API sobe, avisa no log e não cria a demonstração. Swagger em `/swagger`, health check em `/health`.
 
 `PaginaPublica:BaseUrl` é o endereço do painel web: o link da página pública que o dono
 compartilha sai como `{BaseUrl}/p/{slug}`. Vazio, a Api usa o próprio host — o que só
