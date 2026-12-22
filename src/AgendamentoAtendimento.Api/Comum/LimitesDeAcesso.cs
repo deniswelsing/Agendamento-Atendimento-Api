@@ -18,7 +18,7 @@ public static class LimitesDeAcesso
     /// <summary>Conferir ou definir senha: `Limites:EntrarPorMinuto`.</summary>
     public const string Entrar = "entrar";
 
-    /// <summary>Renovar a sessão e abrir convite: `Limites:SessaoPorMinuto`.</summary>
+    /// <summary>Abrir convite e a sessão do outro produto: `Limites:SessaoPorMinuto`.</summary>
     public const string Sessao = "sessao";
 
     /// <summary>Consultar a página pública: `Limites:PublicoPorMinuto`.</summary>

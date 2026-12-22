@@ -27,7 +27,7 @@ nesse formato — **400** `DADOS_INVALIDOS`, com `campos` dizendo quais falharam
 | **402** | assinatura inativa, produto não coberto ou **time sem assento livre** |
 | 404 | registro não encontrado |
 | 409 | o registro mudou enquanto o pedido era atendido (`ALTERADO_POR_OUTRO`) |
-| **429** | muitos pedidos da mesma origem em `/api/auth/**` ou `/api/publico/**` (`MUITAS_TENTATIVAS`); `Retry-After`, quando vem, diz em quantos segundos tentar de novo |
+| **429** | muitos pedidos da mesma origem em `/api/auth/**` (menos `refresh`) ou `/api/publico/**` (`MUITAS_TENTATIVAS`); `Retry-After`, quando vem, diz em quantos segundos tentar de novo |
 
 ### Assinatura em dia, em toda rota
 
@@ -369,8 +369,8 @@ configuração, não pelo que a adquirente cobrou.
 `concluir` com `valorTaxaReal` já grava a taxa verdadeira. Para o que foi digitado à mão,
 `POST /api/pagamentos/{id}/conciliar` corrige depois, contra o extrato.
 `GET /api/pagamentos/divergencias` é a fila de conferência: o que ainda não foi conferido,
-mais o que veio diferente do previsto. Vem dos mais recentes para trás, 200 por vez;
-`?pagina=2` traz os seguintes.
+mais o que veio diferente do previsto, dos mais recentes para trás. Sem parâmetro vem
+inteira; com `?pagina=1`, `?pagina=2`…, 200 por vez.
 
 O pagamento também guarda `meio`, `nsu`, `bandeira`, `ultimosDigitos` e `adquirenteChave`.
 `Manual` quer dizer que o sistema não viu a transação: alguém passou o cartão numa

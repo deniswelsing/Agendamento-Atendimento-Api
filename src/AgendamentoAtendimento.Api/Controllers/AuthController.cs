@@ -121,6 +121,9 @@ public class AuthController : ControllerBase
     /// É o caminho do "continuar com a sessão do PetShop.Route".
     /// </summary>
     [HttpPost("refresh")]
+    // Sem limite por origem: os clientes tomam a recusa daqui por sessão encerrada, e uma
+    // empresa inteira atrás do mesmo IP sairia do ar. O token é sorteado, e conferi-lo é barato.
+    [DisableRateLimiting]
     public async Task<ActionResult<LoginResponse>> Refresh(RefreshRequest req, CancellationToken ct)
     {
         var produto = ProdutoDaRequisicao(req.Produto);

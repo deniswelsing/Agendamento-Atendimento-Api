@@ -1,8 +1,10 @@
 using System.Net;
 using AgendamentoAtendimento.Api.Comum;
+using AgendamentoAtendimento.Api.Controllers;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -173,5 +175,14 @@ public class ProtecaoDaBordaTests
         // O teto de todas as origens juntas.
         Assert.True(protecao.PodeTentar("ana@x.com", "c"));
         Assert.False(protecao.PodeTentar("ana@x.com", "d"));
+    }
+
+    /// <summary>O app e o painel tomam a recusa da renovação por sessão encerrada.</summary>
+    [Fact]
+    public void Renovar_a_sessao_nao_tem_limite_por_origem()
+    {
+        var acao = typeof(AuthController).GetMethod(nameof(AuthController.Refresh))!;
+
+        Assert.NotEmpty(acao.GetCustomAttributes(typeof(DisableRateLimitingAttribute), false));
     }
 }

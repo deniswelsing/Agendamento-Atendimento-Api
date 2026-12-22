@@ -53,7 +53,27 @@ public static class EnderecoDoCliente
             }
         }
 
-        return app.UseForwardedHeaders(opcoes);
+        app.UseForwardedHeaders(opcoes);
+
+        // Proxy fora da lista: todos os clientes passam a ter o IP dele e dividem os limites.
+        // Isso não dá erro nenhum, então ao menos o log diz — uma vez só, porque o cabeçalho
+        // também pode ser invenção de quem chama direto.
+        var log = app.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger("Proxy");
+        var avisado = 0;
+        return app.Use((http, proximo) =>
+        {
+            if (avisado == 0
+                && http.Request.Headers.ContainsKey(ForwardedHeadersDefaults.XForwardedForHeaderName)
+                && !http.Request.Headers.ContainsKey(ForwardedHeadersDefaults.XOriginalForHeaderName)
+                && Interlocked.Exchange(ref avisado, 1) == 0)
+            {
+                log.LogWarning(
+                    "Chegou X-Forwarded-For de {Ip}, que não está em Proxy:Confiaveis: o cabeçalho foi "
+                    + "ignorado. Se este é o seu proxy, inclua-o lá, ou todos os clientes dividirão o "
+                    + "mesmo limite de acesso.", Ip(http));
+            }
+            return proximo(http);
+        });
     }
 
     /// <summary>O IP de quem chamou, para a trilha. Cabe sempre na coluna (64).</summary>

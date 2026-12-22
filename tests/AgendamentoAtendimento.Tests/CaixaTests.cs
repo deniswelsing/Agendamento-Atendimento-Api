@@ -349,4 +349,29 @@ public class CaixaTests : IAsyncLifetime
             () => clientes.Remover(_clienteId, default));
         Assert.Equal("CLIENTE_COM_HISTORICO", recusa.Codigo);
     }
+
+    /// <summary>
+    /// O painel e o app publicados pedem sem `pagina` e mostram o que vier como a fila
+    /// toda: ela não pode chegar cortada.
+    /// </summary>
+    [Fact]
+    public async Task A_fila_de_conferencia_so_vem_em_paginas_para_quem_pede()
+    {
+        var venda = await VenderAsync(new VendaItemRequest(_servicoId, 1m, null));
+        const int total = CobrancasController.DivergenciasPorPagina + 5;
+        _db.Pagamentos.AddRange(Enumerable.Range(0, total).Select(_ => new Pagamento
+        {
+            TenantId = 1, VendaId = venda.VendaId, FormaPagamentoId = _pixId, Valor = 1m,
+            Status = StatusPagamento.Confirmado,
+        }));
+        await _db.SaveChangesAsync();
+
+        Assert.Equal(total, Corpo(await _cobrancas.Divergencias(default)).Count);
+
+        var primeira = Corpo(await _cobrancas.Divergencias(default, 1));
+        var segunda = Corpo(await _cobrancas.Divergencias(default, 2));
+        Assert.Equal(CobrancasController.DivergenciasPorPagina, primeira.Count);
+        Assert.Equal(5, segunda.Count);
+        Assert.Empty(primeira.Select(p => p.PagamentoId).Intersect(segunda.Select(p => p.PagamentoId)));
+    }
 }

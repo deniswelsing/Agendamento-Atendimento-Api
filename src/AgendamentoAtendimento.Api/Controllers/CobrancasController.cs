@@ -217,26 +217,34 @@ public class CobrancasController : ControllerBaseApi
 
     /// <summary>
     /// Pagamentos cujo líquido ainda é previsão, ou cuja taxa real veio diferente do
-    /// previsto. É a fila de conferência do caixa, dos mais recentes para trás e em páginas:
-    /// ela só diminui quando alguém confere, e devolvida inteira crescia com a história toda.
+    /// previsto. É a fila de conferência do caixa, dos mais recentes para trás.
+    ///
+    /// Sem `pagina` vem inteira: o painel e o app publicados pedem assim e tomam a resposta
+    /// pela fila toda — cortá-la esconderia deles o que falta conferir. Com `pagina`, vem de
+    /// <see cref="DivergenciasPorPagina"/> em <see cref="DivergenciasPorPagina"/>.
     /// </summary>
     [HttpGet("pagamentos/divergencias")]
     [RequerPermissao("financeiro.ver")]
     public async Task<ActionResult<IReadOnlyList<PagamentoDto>>> Divergencias(
-        CancellationToken ct, [FromQuery] int pagina = 1)
+        CancellationToken ct, [FromQuery] int? pagina = null)
     {
-        var pagamentos = await _db.Pagamentos.AsNoTracking()
+        IQueryable<Pagamento> fila = _db.Pagamentos.AsNoTracking()
             .Include(p => p.FormaPagamento)
             .Where(p => p.Status == StatusPagamento.Confirmado
                         && (!p.TaxaConferida || p.ValorTaxa != p.ValorTaxaEstimada))
-            .OrderByDescending(p => p.Id)
-            .Skip((int)Math.Min(int.MaxValue, (Math.Max(1, pagina) - 1L) * DivergenciasPorPagina))
-            .Take(DivergenciasPorPagina)
-            .ToListAsync(ct);
+            .OrderByDescending(p => p.Id);
+        if (pagina is { } numero)
+        {
+            fila = fila
+                .Skip((int)Math.Min(int.MaxValue, (Math.Max(1, numero) - 1L) * DivergenciasPorPagina))
+                .Take(DivergenciasPorPagina);
+        }
+
+        var pagamentos = await fila.ToListAsync(ct);
 
         return Ok(pagamentos.Select(p => p.ParaDto()).ToList());
     }
 
-    /// <summary>Quantos pagamentos a fila de conferência devolve por vez.</summary>
+    /// <summary>Quantos pagamentos há em cada página da fila de conferência.</summary>
     public const int DivergenciasPorPagina = 200;
 }
