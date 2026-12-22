@@ -631,13 +631,16 @@ public class DisponibilidadeService
             return new[] { ((long?)null, "Atendimento", duracaoPadrao, 0) };
         }
 
-        var itens = await _db.ItensCatalogo.AsNoTracking()
-            .Where(i => itensIds.Contains(i.Id))
-            .ToListAsync(ct);
+        if (_itens is null || itensIds.Any(id => !_itens.ContainsKey(id)))
+        {
+            _itens = await _db.ItensCatalogo.AsNoTracking()
+                .Where(i => itensIds.Contains(i.Id))
+                .ToDictionaryAsync(i => i.Id, ct);
+        }
 
         // Respeita a ordem em que os serviços foram pedidos: é ela que define a sequência.
         return itensIds
-            .Select((id, posicao) => (Item: itens.FirstOrDefault(i => i.Id == id), Posicao: posicao))
+            .Select((id, posicao) => (Item: _itens.GetValueOrDefault(id), Posicao: posicao))
             .Where(x => x.Item is not null)
             .Select(x => ((long?)x.Item!.Id, x.Item.Nome,
                 Math.Max(1, x.Item.DuracaoMinutos ?? duracaoPadrao),
@@ -1128,6 +1131,8 @@ public class DisponibilidadeService
     private List<Usuario>? _atendentes;
     private List<ExecutorDeServico>? _executores;
     private Dictionary<long, int>? _capacidades;
+    /// <summary>Os serviços do último pedido: os mesmos em todos os dias de um período.</summary>
+    private Dictionary<long, ItemCatalogo>? _itens;
 
     private async Task<HorarioFuncionamento?> HorarioDaEmpresaAsync(DayOfWeek dia, CancellationToken ct)
     {
