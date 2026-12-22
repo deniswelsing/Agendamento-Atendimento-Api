@@ -48,7 +48,7 @@ public abstract class ControllerBaseApi : ControllerBase
 /// <summary>Envelope de listagem paginada usado por todos os endpoints de lista.</summary>
 public sealed record PaginaDto<T>(IReadOnlyList<T> Itens, int Pagina, int TamanhoPagina, int Total)
 {
-    public bool TemProximaPagina => Pagina * TamanhoPagina < Total;
+    public bool TemProximaPagina => (long)Pagina * TamanhoPagina < Total;
 }
 
 /// <summary>
@@ -72,7 +72,8 @@ public sealed record ParametrosDePagina
 
     public int TamanhoSeguro => TamanhoPagina is < 1 or > TamanhoMaximo ? 20 : TamanhoPagina;
 
-    public int Pular => (PaginaSegura - 1) * TamanhoSeguro;
+    /// <summary>Página além de qualquer lista pula tudo — e não dá a volta para negativo.</summary>
+    public int Pular => (int)Math.Min(int.MaxValue, (PaginaSegura - 1L) * TamanhoSeguro);
 }
 
 /// <summary>

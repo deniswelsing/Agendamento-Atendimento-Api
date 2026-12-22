@@ -13,7 +13,8 @@ Horário de funcionamento, `horaDe`/`horaAte` e parâmetros `DateOnly` (`data`, 
 `ate`) são interpretados no fuso da empresa (`Tenant.FusoHorario`).
 
 Erros voltam como `{ "message": "...", "code": "..." }`. Texto maior que a coluna ou número
-fora da faixa do banco é **400** (`CAMPO_LONGO`, `VALOR_FORA_DA_FAIXA`), e não 500. Corpo
+fora da faixa do banco é **400** (`CAMPO_LONGO`, `VALOR_FORA_DA_FAIXA`), e não 500, assim como data fora de 1900–2199
+(`DATA_INVALIDA`) e texto com caractere nulo (`TEXTO_INVALIDO`). Corpo
 que nem vira objeto (número vazio, `"45.5"` num campo inteiro, data inválida) também volta
 nesse formato — **400** `DADOS_INVALIDOS`, com `campos` dizendo quais falharam — e não no
 `ProblemDetails` padrão, que não tem `message`.
@@ -368,7 +369,8 @@ configuração, não pelo que a adquirente cobrou.
 `concluir` com `valorTaxaReal` já grava a taxa verdadeira. Para o que foi digitado à mão,
 `POST /api/pagamentos/{id}/conciliar` corrige depois, contra o extrato.
 `GET /api/pagamentos/divergencias` é a fila de conferência: o que ainda não foi conferido,
-mais o que veio diferente do previsto.
+mais o que veio diferente do previsto. Vem dos mais recentes para trás, 200 por vez;
+`?pagina=2` traz os seguintes.
 
 O pagamento também guarda `meio`, `nsu`, `bandeira`, `ultimosDigitos` e `adquirenteChave`.
 `Manual` quer dizer que o sistema não viu a transação: alguém passou o cartão numa

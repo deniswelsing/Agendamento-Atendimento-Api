@@ -83,6 +83,10 @@ public class TratamentoDeErroMiddleware
             // ar, e não o campo que precisa ser encurtado.
             await EscreverAsync(http, HttpStatusCode.BadRequest, recusa);
         }
+        catch (PostgresException ex) when (ex.SqlState == CaractereInvalido)
+        {
+            await EscreverAsync(http, HttpStatusCode.BadRequest, TextoInvalido);
+        }
         catch (DbUpdateConcurrencyException)
         {
             await EscreverAsync(http, HttpStatusCode.Conflict, new ErroApi(
@@ -101,6 +105,12 @@ public class TratamentoDeErroMiddleware
         }
     }
 
+    /// <summary>character_not_in_repertoire: o caractere nulo, que o PostgreSQL não guarda.</summary>
+    private const string CaractereInvalido = "22021";
+
+    private static readonly ErroApi TextoInvalido =
+        new("Um dos textos tem um caractere que não é aceito.", "TEXTO_INVALIDO");
+
     /// <summary>O que o PostgreSQL recusou por culpa do pedido, e não do servidor.</summary>
     private static ErroApi? RecusaDoBanco(DbUpdateException ex) =>
         (ex.InnerException as PostgresException)?.SqlState switch
@@ -112,6 +122,7 @@ public class TratamentoDeErroMiddleware
             // numeric_value_out_of_range
             "22003" => new ErroApi(
                 "Um dos valores numéricos está fora da faixa aceita.", "VALOR_FORA_DA_FAIXA"),
+            CaractereInvalido => TextoInvalido,
             _ => null,
         };
 

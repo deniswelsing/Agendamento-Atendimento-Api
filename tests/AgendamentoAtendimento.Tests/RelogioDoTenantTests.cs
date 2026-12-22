@@ -353,4 +353,17 @@ public class RelogioDoTenantTests : IAsyncLifetime
         _contexto.AssumirTenant(2);
         Assert.Equal(new DateOnly(2026, 9, 21), relogio.Hoje());
     }
+
+    [Theory]
+    [InlineData(1, 1, 1)]
+    [InlineData(9999, 12, 31)]
+    public void Data_nas_pontas_do_calendario_e_recusa_e_nao_estouro(int ano, int mes, int dia)
+    {
+        var relogio = RelogioDoTenant.Fixo("America/Sao_Paulo");
+
+        Assert.Equal("DATA_INVALIDA", Assert.Throws<AgendamentoAtendimento.Infrastructure.Servicos.RecusaDeNegocioException>(
+            () => relogio.InicioDoDia(new DateOnly(ano, mes, dia))).Codigo);
+        Assert.Throws<AgendamentoAtendimento.Infrastructure.Servicos.RecusaDeNegocioException>(
+            () => relogio.FimDoDia(new DateOnly(ano, mes, dia)));
+    }
 }

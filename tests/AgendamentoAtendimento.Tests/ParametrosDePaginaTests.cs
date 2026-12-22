@@ -88,4 +88,11 @@ public class ParametrosDePaginaTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.BadRequest, resposta.StatusCode);
     }
+
+    [Fact]
+    public void Pagina_gigante_nao_da_a_volta()
+    {
+        Assert.Equal(int.MaxValue, new ParametrosDePagina { Pagina = int.MaxValue, TamanhoPagina = 100 }.Pular);
+        Assert.False(new PaginaDto<int>(Array.Empty<int>(), int.MaxValue, 100, 5).TemProximaPagina);
+    }
 }

@@ -240,6 +240,11 @@ public class ClientesController : ControllerBaseApi
         Validacoes.Cabe(req.Pais, 60, "O país");
         Validacoes.Cabe(req.Cep, 20, "O CEP");
         Validacoes.Cabe(req.FotoUrl, 500, "O endereço da foto");
+        // A coluna não tem tamanho; o teto é da Api, e só para o que está sendo escrito agora.
+        if (Mudou(req.Observacoes, anterior?.Observacoes))
+        {
+            Validacoes.Cabe(req.Observacoes, 10_000, "A observação");
+        }
     }
 
     /// <summary>

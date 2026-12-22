@@ -269,6 +269,11 @@ public class AgendamentosController : ControllerBaseApi
         [FromQuery] long? clienteId = null,
         CancellationToken ct = default)
     {
+        if (ate < de)
+        {
+            (de, ate) = (ate, de);
+        }
+
         if (ate.DayNumber - de.DayNumber > 62)
         {
             throw new RegraDeNegocioException("O período não pode passar de 62 dias.", "PERIODO");

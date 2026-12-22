@@ -1,4 +1,5 @@
 using AgendamentoAtendimento.Infrastructure.Persistencia;
+using AgendamentoAtendimento.Infrastructure.Servicos;
 
 namespace AgendamentoAtendimento.Infrastructure.Tenancy;
 
@@ -80,6 +81,13 @@ public sealed class RelogioDoTenant
     /// </summary>
     public DateTimeOffset Instante(DateOnly data, TimeOnly hora)
     {
+        // Nas pontas do calendário (o ano 1 e o 9999) a conta do fuso sai da faixa que uma
+        // data comporta. Data assim é erro de quem pediu, e não do servidor.
+        if (data.Year is < 1900 or > 2199)
+        {
+            throw new RecusaDeNegocioException("A data informada está fora da faixa aceita.", "DATA_INVALIDA");
+        }
+
         var fuso = Fuso;
         var parede = data.ToDateTime(hora, DateTimeKind.Unspecified);
 
@@ -115,7 +123,8 @@ public sealed class RelogioDoTenant
     /// Onde o dia acaba: a meia-noite seguinte, exclusiva. Não é "início + 24h": no dia
     /// em que o horário de verão começa ou acaba, o dia tem 23 ou 25 horas.
     /// </summary>
-    public DateTimeOffset FimDoDia(DateOnly data) => InicioDoDia(data.AddDays(1));
+    public DateTimeOffset FimDoDia(DateOnly data) =>
+        InicioDoDia(data < DateOnly.MaxValue ? data.AddDays(1) : data);
 
     /// <summary>
     /// O fuso pelo nome guardado no tenant. Nome vazio ou desconhecido cai no padrão, e
