@@ -70,7 +70,9 @@ public class AuthController : ControllerBase
         _contexto.IgnorarFiltroDeTenant = true;
         var consulta = _db.Usuarios
             .Include(u => u.Perfil!).ThenInclude(p => p.Permissoes)
-            .Where(u => u.Email.ToLower() == email && u.Ativo && !u.Excluido);
+            .Where(u => u.Email.ToLower() == email && u.Ativo && !u.Excluido)
+            // Empresa desativada não entra — e o mesmo e-mail numa outra, ativa, entra.
+            .Where(u => !_db.Tenants.Any(t => t.Id == u.TenantId && !t.Ativo));
 
         if (!string.IsNullOrWhiteSpace(req.TenantSlug))
         {
@@ -135,6 +137,11 @@ public class AuthController : ControllerBase
         }
 
         var tenant = await _db.Tenants.FirstAsync(t => t.Id == token.TenantId, ct);
+        if (!tenant.Ativo)
+        {
+            return Unauthorized(new ErroApi("Sessão expirada. Entre novamente.", "REFRESH_INVALIDO"));
+        }
+
         _contexto.AssumirTenant(tenant.Id, tenant.Slug);
         _contexto.UsuarioId = token.UsuarioId;
         _contexto.IgnorarFiltroDeTenant = false;
@@ -184,6 +191,11 @@ public class AuthController : ControllerBase
         }
 
         var tenant = await _db.Tenants.FirstAsync(t => t.Id == token.TenantId, ct);
+        if (!tenant.Ativo)
+        {
+            return Unauthorized(new ErroApi("Sessão expirada. Entre novamente.", "REFRESH_INVALIDO"));
+        }
+
         _contexto.AssumirTenant(tenant.Id, tenant.Slug);
         _contexto.UsuarioId = token.UsuarioId;
         _contexto.IgnorarFiltroDeTenant = false;
@@ -249,7 +261,16 @@ public class AuthController : ControllerBase
         usuario.UltimoLoginIp = _contexto.Ip;
 
         // Grava a senha e o refresh juntos: EmitirRefreshAsync salva tudo que está pendente.
-        var refresh = await EmitirRefreshAsync(usuario, produto, ct);
+        string refresh;
+        try
+        {
+            refresh = await EmitirRefreshAsync(usuario, produto, ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Outro aceite do mesmo link gravou primeiro: o convite é de uso único.
+            return ConviteInvalido();
+        }
         return Ok(MontarResposta(usuario, tenant, produto, refresh));
     }
 
@@ -270,6 +291,9 @@ public class AuthController : ControllerBase
         }
 
         var hash = HashSenha.HashDeToken(token);
+        // O que tem cara de hash não é um token antigo em claro: aceitá-lo faria a própria
+        // coluna do banco servir de convite, que é o que guardar só o hash evita.
+        var emClaro = !(token.Length == hash.Length && token.All(char.IsAsciiHexDigitUpper));
         var agora = DateTimeOffset.UtcNow;
 
         // O link não diz a empresa: a busca é em todas, e o filtro volta logo depois.
@@ -279,7 +303,8 @@ public class AuthController : ControllerBase
             return await _db.Usuarios
                 .Include(u => u.Perfil!).ThenInclude(p => p.Permissoes)
                 .Where(u => u.ConvitePendente && u.Ativo && u.ConviteExpiraEm > agora)
-                .Where(u => u.TokenConvite == hash || u.TokenConvite == token)
+                .Where(u => u.TokenConvite == hash || (emClaro && u.TokenConvite == token))
+                .Where(u => !_db.Tenants.Any(t => t.Id == u.TenantId && !t.Ativo))
                 .FirstOrDefaultAsync(ct);
         }
         finally

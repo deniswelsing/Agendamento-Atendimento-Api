@@ -118,12 +118,16 @@ public class AcessoAtualMiddleware
         await _proximo(http);
     }
 
-    /// <summary>O filtro de empresa e de exclusão já vale aqui: removido não é achado.</summary>
+    /// <summary>
+    /// O filtro de empresa e de exclusão já vale aqui: removido não é achado. Nem quem é de
+    /// uma empresa desativada.
+    /// </summary>
     public static async Task<AcessoDoUsuario> CarregarAsync(
         AppDbContext db, long usuarioId, CancellationToken ct)
     {
         var usuario = await db.Usuarios.AsNoTracking()
             .Include(u => u.Perfil!).ThenInclude(p => p.Permissoes)
+            .Where(u => !db.Tenants.Any(t => t.Id == u.TenantId && !t.Ativo))
             .FirstOrDefaultAsync(u => u.Id == usuarioId, ct);
 
         return usuario is { Ativo: true }

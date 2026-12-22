@@ -297,4 +297,42 @@ public class ConviteESessaoIrmaTests : IAsyncLifetime
             Assert.Equal("REFRESH_INVALIDO", Assert.IsType<ErroApi>(erro.Value).Code);
         }
     }
+
+    [Fact]
+    public async Task O_valor_guardado_no_banco_nao_serve_de_convite()
+    {
+        var (membro, _) = await ConvidarAsync();
+        var gravado = await _db.Usuarios.AsNoTracking().FirstAsync(u => u.Id == membro.UsuarioId);
+
+        Assert.IsType<NotFoundObjectResult>((await Auth().Convite(gravado.TokenConvite!, default)).Result);
+    }
+
+    [Fact]
+    public async Task Convite_antigo_guardado_em_claro_continua_valendo()
+    {
+        var (membro, _) = await ConvidarAsync();
+        var usuario = await _db.Usuarios.FirstAsync(u => u.Id == membro.UsuarioId);
+        usuario.TokenConvite = "token-antigo-em-claro_01";
+        await _db.SaveChangesAsync();
+
+        Assert.IsType<OkObjectResult>((await Auth().Convite("token-antigo-em-claro_01", default)).Result);
+    }
+
+    [Fact]
+    public async Task Empresa_desativada_nao_entra_nem_renova()
+    {
+        var refresh = await EntrarAsync();
+        var (_, convite) = await ConvidarAsync();
+        (await _db.Tenants.SingleAsync()).Ativo = false;
+        await _db.SaveChangesAsync();
+
+        Assert.IsType<UnauthorizedObjectResult>(
+            (await Auth().Login(new LoginRequest(_dono.Email, Senha, "empresa", null), default)).Result);
+        Assert.IsType<UnauthorizedObjectResult>((await Auth().Refresh(new RefreshRequest(refresh, null), default)).Result);
+        Assert.IsType<UnauthorizedObjectResult>((await Auth().SessaoIrma(new SessaoIrmaRequest(refresh, null), default)).Result);
+        Assert.IsType<NotFoundObjectResult>((await Auth().Convite(convite, default)).Result);
+
+        _contexto.TenantId = 1;
+        Assert.False((await AcessoAtualMiddleware.CarregarAsync(_db, _dono.Id, default)).Ativo);
+    }
 }

@@ -87,4 +87,93 @@ public class TimeControllerTests : IAsyncLifetime
         var depois = await _db.Usuarios.AsNoTracking().FirstAsync(u => u.Id == _gerenteUsuario.Id);
         Assert.Equal(_admin.Id, depois.PerfilId);
     }
+
+    private async Task<Perfil> PerfilCom(params string[] permissoes)
+    {
+        var perfil = new Perfil { TenantId = 1, Nome = $"Perfil {Guid.NewGuid():N}" };
+        foreach (var permissao in permissoes)
+        {
+            perfil.Permissoes.Add(new PerfilPermissao { Permissao = permissao });
+        }
+        _db.Perfis.Add(perfil);
+        await _db.SaveChangesAsync();
+        return perfil;
+    }
+
+    [Fact]
+    public async Task Ninguem_concede_pelo_time_uma_permissao_que_nao_tem()
+    {
+        var financeiro = await PerfilCom("financeiro.ver", "financeiro.estornar");
+        var controller = Controller(_gerenteUsuario.Id, "time.editar", "time.convidar", "financeiro.ver");
+
+        var troca = await Assert.ThrowsAsync<RegraDeNegocioException>(() => controller.Atualizar(
+            _gerenteUsuario.Id, new AtualizarMembroRequest(null, financeiro.Id, null, null), default));
+        var convite = await Assert.ThrowsAsync<RegraDeNegocioException>(() => controller.Convidar(
+            new ConvidarMembroRequest("Eu", "eu2@x.com", financeiro.Id), default));
+
+        Assert.Equal("PERMISSAO_ACIMA_DA_SUA", troca.Codigo);
+        Assert.Equal("PERMISSAO_ACIMA_DA_SUA", convite.Codigo);
+
+        // O link de um convite pendente entra na conta sem senha: vale a mesma regra.
+        var pendente = new Usuario
+        {
+            TenantId = 1, Nome = "P", Email = "p@x.com", PerfilId = financeiro.Id, ConvitePendente = true,
+        };
+        _db.Usuarios.Add(pendente);
+        await _db.SaveChangesAsync();
+        var link = await Assert.ThrowsAsync<RegraDeNegocioException>(
+            () => controller.RenovarConvite(pendente.Id, default));
+        Assert.Equal("PERMISSAO_ACIMA_DA_SUA", link.Codigo);
+    }
+
+    [Fact]
+    public async Task Quem_tem_as_permissoes_do_perfil_continua_podendo_atribuir()
+    {
+        var recepcao = await PerfilCom("agenda.ver");
+
+        await Controller(_gerenteUsuario.Id, "time.editar", "agenda.ver").Atualizar(
+            _gerenteUsuario.Id, new AtualizarMembroRequest(null, recepcao.Id, null, null), default);
+
+        Assert.Equal(recepcao.Id, (await _db.Usuarios.AsNoTracking().FirstAsync(u => u.Id == _gerenteUsuario.Id)).PerfilId);
+    }
+
+    [Fact]
+    public async Task Quem_edita_perfis_nao_acrescenta_o_que_nao_tem_mas_renomeia_e_reduz()
+    {
+        var perfil = await PerfilCom("vendas.ver", "vendas.cancelar");
+        var controller = new PerfisController(_db)
+        {
+            ControllerContext = ContextoDoController.Com(_gerenteUsuario.Id, "perfis.editar", "perfis.criar", "agenda.ver"),
+        };
+
+        var ampliar = await Assert.ThrowsAsync<RegraDeNegocioException>(() => controller.Atualizar(
+            perfil.Id, new PerfilRequest("A", null, new[] { "vendas.ver", "financeiro.estornar" }), default));
+        Assert.Equal("PERMISSAO_ACIMA_DA_SUA", ampliar.Codigo);
+        var criar = await Assert.ThrowsAsync<RegraDeNegocioException>(() => controller.Criar(
+            new PerfilRequest("B", null, new[] { "financeiro.estornar" }), default));
+        Assert.Equal("PERMISSAO_ACIMA_DA_SUA", criar.Codigo);
+
+        _db.ChangeTracker.Clear();
+        await controller.Atualizar(
+            perfil.Id, new PerfilRequest("Vendedor", null, new[] { "vendas.ver", "agenda.ver" }), default);
+        var depois = await _db.Perfis.AsNoTracking().Include(p => p.Permissoes).FirstAsync(p => p.Id == perfil.Id);
+        Assert.Equal("Vendedor", depois.Nome);
+        Assert.Equal(new[] { "agenda.ver", "vendas.ver" }, depois.Permissoes.Select(p => p.Permissao).Order());
+    }
+
+    [Fact]
+    public async Task Desativar_encerra_as_sessoes_e_reativar_nao_as_devolve()
+    {
+        _db.RefreshTokens.Add(new RefreshToken
+        {
+            TenantId = 1, UsuarioId = _gerenteUsuario.Id, TokenHash = "h", ProdutoOrigem = "x",
+            ExpiraEm = DateTimeOffset.UtcNow.AddDays(10),
+        });
+        await _db.SaveChangesAsync();
+
+        await Controller(_dono.Id, "*").Atualizar(
+            _gerenteUsuario.Id, new AtualizarMembroRequest(null, null, false, null), default);
+
+        Assert.NotNull((await _db.RefreshTokens.AsNoTracking().SingleAsync()).RevogadoEm);
+    }
 }

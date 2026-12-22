@@ -1,5 +1,6 @@
 using AgendamentoAtendimento.Api.Autenticacao;
 using AgendamentoAtendimento.Infrastructure.Tenancy;
+using AgendamentoAtendimento.Domain.Usuarios;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -24,6 +25,21 @@ public abstract class ControllerBaseApi : ControllerBase
         ?? AgendamentoAtendimento.Domain.Assinaturas.Produtos.Agendamento;
 
     protected IReadOnlyList<string> PermissoesDoUsuario => User.Permissoes();
+
+    /// <summary>
+    /// Ninguém concede o que não tem. Sem isto, quem só cuida do time ou dos perfis dava a
+    /// si mesmo — trocando de perfil, editando o próprio ou convidando outro e-mail seu —
+    /// permissões que o administrador nunca lhe deu.
+    /// </summary>
+    protected void ExigirQuePossaConceder(IEnumerable<string> permissoes)
+    {
+        if (permissoes.Any(p => !Permissoes.Permite(PermissoesDoUsuario, p)))
+        {
+            throw new RegraDeNegocioException(
+                "Você não pode conceder uma permissão que não tem. Peça a um administrador.",
+                "PERMISSAO_ACIMA_DA_SUA");
+        }
+    }
 
     protected static T NaoNulo<T>(T? valor, string mensagem) where T : class =>
         valor ?? throw new NaoEncontradoException(mensagem);

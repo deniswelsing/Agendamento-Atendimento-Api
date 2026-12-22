@@ -62,6 +62,7 @@ public class JobDeRotina : BackgroundService
 
             contexto.IgnorarFiltroDeTenant = true;
             var tenants = await db.Tenants.AsNoTracking()
+                .Where(t => t.Ativo)
                 .Select(t => new { t.Id, t.Slug }).ToListAsync(ct);
             contexto.IgnorarFiltroDeTenant = false;
 

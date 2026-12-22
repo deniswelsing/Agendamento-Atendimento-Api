@@ -81,7 +81,8 @@ public class PaginaPublicaService
         try
         {
             pagina = await _db.PaginasPublicas.AsNoTracking()
-                .FirstOrDefaultAsync(p => p.Slug == normalizado && p.Ativa, ct);
+                .FirstOrDefaultAsync(p => p.Slug == normalizado && p.Ativa
+                    && !_db.Tenants.Any(t => t.Id == p.TenantId && !t.Ativo), ct);
         }
         finally
         {

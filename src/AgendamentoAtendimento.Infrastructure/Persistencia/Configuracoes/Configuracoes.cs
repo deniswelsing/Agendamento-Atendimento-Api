@@ -69,7 +69,9 @@ public class UsuarioConfig : IEntityTypeConfiguration<Usuario>
         b.Property(u => u.Nome).HasMaxLength(150).IsRequired();
         b.Property(u => u.Email).HasMaxLength(200).IsRequired();
         b.Property(u => u.SenhaHash).HasMaxLength(400);
-        b.Property(u => u.TokenConvite).HasMaxLength(120);
+        // Token de concorrência, como na rotação do refresh: dois aceites do mesmo convite ao
+        // mesmo tempo não gravam os dois.
+        b.Property(u => u.TokenConvite).HasMaxLength(120).IsConcurrencyToken();
         b.Property(u => u.FotoUrl).HasMaxLength(500);
         b.Property(u => u.UltimoLoginIp).HasMaxLength(64);
         b.HasIndex(u => new { u.TenantId, u.Email }).IsUnique().HasFilter(Indices.SomenteAtivos);

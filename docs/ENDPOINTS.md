@@ -25,6 +25,7 @@ nesse formato — **400** `DADOS_INVALIDOS`, com `campos` dizendo quais falharam
 | 403 | falta a permissão exigida pela rota |
 | **402** | assinatura inativa, produto não coberto ou **time sem assento livre** |
 | 404 | registro não encontrado |
+| 409 | o registro mudou enquanto o pedido era atendido (`ALTERADO_POR_OUTRO`) |
 | **429** | muitos pedidos da mesma origem em `/api/auth/**` ou `/api/publico/**` (`MUITAS_TENTATIVAS`); `Retry-After`, quando vem, diz em quantos segundos tentar de novo |
 
 ### Assinatura em dia, em toda rota
@@ -104,6 +105,10 @@ POST /api/time/membros/{id}/convite   -> MembroTimeDto com urlConvite novo (time
 Renovar invalida o link anterior e recomeça a validade. Só vale para convite pendente de
 alguém ativo (`CONVITE_NAO_PENDENTE`); o de um administrador só um administrador renova
 (`SO_ADMINISTRADOR`).
+
+Ninguém concede o que não tem: convidar, renovar convite e trocar de perfil respondem 400
+`PERMISSAO_ACIMA_DA_SUA` quando o perfil traz permissão que falta a quem pede. Em
+`/api/perfis` vale para o que está sendo **acrescentado**; renomear e reduzir seguem livres.
 
 A tela `/convite/{token}` do painel usa as duas rotas anônimas:
 

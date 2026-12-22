@@ -44,6 +44,12 @@ public static class TravaDeAgenda
     /// </summary>
     public const int EspacoDosLembretes = 0x4C454D42;
 
+    /// <summary>
+    /// Espaço da trava dos assentos de uma empresa: "ASST". Convidar, reativar e reduzir
+    /// assentos contam quantos estão em uso e só depois gravam.
+    /// </summary>
+    public const int EspacoDosAssentos = 0x41535354;
+
     public static async Task<TransacaoDaAgenda> TravarAgendaAsync(
         this AppDbContext db, CancellationToken ct = default)
     {
@@ -98,6 +104,25 @@ public static class TravaDeAgenda
         var tenantId = db.Contexto.TenantId
             ?? throw new InvalidOperationException("Despachar lembretes exige um tenant no contexto.");
         return TravarAsync(db, EspacoDosLembretes, unchecked((int)tenantId), ct);
+    }
+
+    /// <summary>
+    /// A trava dos assentos da empresa do contexto. Sem ela, convites ao mesmo tempo viam
+    /// todos o mesmo assento livre e o time passava do contratado.
+    /// </summary>
+    public static Task<TransacaoDaAgenda> TravarAssentosAsync(
+        this AppDbContext db, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsNpgsql())
+        {
+            return Task.FromResult(TransacaoDaAgenda.Nenhuma);
+        }
+
+        var tenantId = db.Contexto.TenantId
+            ?? throw new InvalidOperationException("Mexer nos assentos exige um tenant no contexto.");
+        return TravarAsync(db, EspacoDosAssentos, unchecked((int)tenantId), ct);
     }
 
     private static async Task<TransacaoDaAgenda> TravarAsync(

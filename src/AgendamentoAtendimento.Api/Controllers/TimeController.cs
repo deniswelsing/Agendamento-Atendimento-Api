@@ -84,10 +84,13 @@ public class TimeController : ControllerBaseApi
         }
 
         var perfil = NaoNulo(
-            await _db.Perfis.FirstOrDefaultAsync(p => p.Id == req.PerfilId, ct),
+            await _db.Perfis.Include(p => p.Permissoes).FirstOrDefaultAsync(p => p.Id == req.PerfilId, ct),
             "Perfil não encontrado.");
         ExigirAdministradorPara(perfil.Administrador);
+        ExigirQuePossaConceder(perfil.Permissoes.Select(p => p.Permissao));
 
+        // Daqui até gravar, um de cada vez: dois convites juntos viam o mesmo assento livre.
+        await using var trava = await _db.TravarAssentosAsync(ct);
         var podeAdicionar = await _assinaturas.PodeAdicionarUsuarioAsync(ct);
         if (!podeAdicionar.Ok)
         {
@@ -107,6 +110,7 @@ public class TimeController : ControllerBaseApi
 
         _db.Usuarios.Add(usuario);
         await _db.SaveChangesAsync(ct);
+        await trava.ConfirmarAsync(ct);
 
         usuario.Perfil = perfil;
         return CreatedAtAction(nameof(Obter), new { id = usuario.Id }, ComLink(usuario, token));
@@ -122,12 +126,15 @@ public class TimeController : ControllerBaseApi
     public async Task<ActionResult<MembroTimeDto>> RenovarConvite(long id, CancellationToken ct)
     {
         var usuario = NaoNulo(
-            await _db.Usuarios.Include(u => u.Perfil).FirstOrDefaultAsync(u => u.Id == id, ct),
+            await _db.Usuarios.Include(u => u.Perfil!).ThenInclude(p => p.Permissoes)
+                .FirstOrDefaultAsync(u => u.Id == id, ct),
             "Usuário não encontrado.");
 
         // O link entra na conta sem senha nenhuma: gerar o de um administrador é o mesmo
-        // que conceder o perfil, e isso só um administrador faz.
+        // que conceder o perfil, e isso só um administrador faz. Pelo mesmo motivo, o de
+        // um perfil mais forte que o de quem pede também não sai.
         ExigirAdministradorPara(usuario.Perfil?.Administrador == true);
+        ExigirQuePossaConceder(usuario.Perfil?.Permissoes.Select(p => p.Permissao) ?? Array.Empty<string>());
 
         if (!usuario.ConvitePendente || !usuario.Ativo)
         {
@@ -198,10 +205,11 @@ public class TimeController : ControllerBaseApi
         if (req.PerfilId is { } perfilId && perfilId != usuario.PerfilId)
         {
             var perfil = NaoNulo(
-                await _db.Perfis.FirstOrDefaultAsync(p => p.Id == perfilId, ct),
+                await _db.Perfis.Include(p => p.Permissoes).FirstOrDefaultAsync(p => p.Id == perfilId, ct),
                 "Perfil não encontrado.");
 
             ExigirAdministradorPara(perfil.Administrador);
+            ExigirQuePossaConceder(perfil.Permissoes.Select(p => p.Permissao));
             await GarantirQueSobraAdminAsync(usuario, perfil, ct);
             usuario.PerfilId = perfil.Id;
             usuario.Perfil = perfil;
@@ -212,6 +220,9 @@ public class TimeController : ControllerBaseApi
             usuario.Atendente = atendente;
         }
 
+        await using var trava = req.IsAtivo == true && !usuario.Ativo
+            ? await _db.TravarAssentosAsync(ct)
+            : TransacaoDaAgenda.Nenhuma;
         if (req.IsAtivo is { } ativo && ativo != usuario.Ativo)
         {
             if (ativo)
@@ -234,12 +245,14 @@ public class TimeController : ControllerBaseApi
                 // Desativar tira o acesso tanto quanto remover: o último administrador
                 // ativo não sai por aqui também.
                 await GarantirQueSobraAdminAsync(usuario, null, ct);
+                await RevogarSessoesAsync(usuario.Id, ct);
             }
 
             usuario.Ativo = ativo;
         }
 
         await _db.SaveChangesAsync(ct);
+        await trava.ConfirmarAsync(ct);
         // Perfil e situação valem já na próxima requisição da pessoa, e não quando o token
         // dela vencer.
         _acessos?.Invalidar(TenantId, usuario.Id);
@@ -266,6 +279,7 @@ public class TimeController : ControllerBaseApi
 
         // Exclusão lógica: a trilha de auditoria e os agendamentos antigos continuam válidos.
         _db.Usuarios.Remove(usuario);
+        await RevogarSessoesAsync(usuario.Id, ct);
         await _db.SaveChangesAsync(ct);
         _acessos?.Invalidar(TenantId, usuario.Id);
         return NoContent();
@@ -283,6 +297,22 @@ public class TimeController : ControllerBaseApi
             throw new RegraDeNegocioException(
                 "Só um administrador pode conceder o perfil de administrador ou alterar um administrador.",
                 "SO_ADMINISTRADOR");
+        }
+    }
+
+    /// <summary>
+    /// Quem sai do time sai de todos os aparelhos: sem revogar, reativar a pessoa meses
+    /// depois devolvia a vida às sessões antigas. Grava junto com o SaveChanges de quem chama.
+    /// </summary>
+    private async Task RevogarSessoesAsync(long usuarioId, CancellationToken ct)
+    {
+        var agora = DateTimeOffset.UtcNow;
+        var abertas = await _db.RefreshTokens
+            .Where(t => t.UsuarioId == usuarioId && t.RevogadoEm == null && t.ExpiraEm > agora)
+            .ToListAsync(ct);
+        foreach (var sessao in abertas)
+        {
+            sessao.RevogadoEm = agora;
         }
     }
 

@@ -148,7 +148,11 @@ public class PerfisController : ControllerBaseApi
         }
 
         var jaTem = perfil.Permissoes.Select(p => p.Permissao).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var permissao in validas.Where(p => !jaTem.Contains(p)))
+        var novas = validas.Where(p => !jaTem.Contains(p)).ToList();
+        // Só o que está sendo acrescentado: renomear ou reduzir um perfil mais forte que o
+        // próprio não dá nada a ninguém.
+        ExigirQuePossaConceder(novas);
+        foreach (var permissao in novas)
         {
             perfil.Permissoes.Add(new PerfilPermissao { Permissao = permissao });
         }

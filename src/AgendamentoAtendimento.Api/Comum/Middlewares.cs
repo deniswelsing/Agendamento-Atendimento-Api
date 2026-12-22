@@ -83,6 +83,12 @@ public class TratamentoDeErroMiddleware
             // ar, e não o campo que precisa ser encurtado.
             await EscreverAsync(http, HttpStatusCode.BadRequest, recusa);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            await EscreverAsync(http, HttpStatusCode.Conflict, new ErroApi(
+                "Este registro acabou de ser alterado por outra pessoa. Atualize e tente de novo.",
+                "ALTERADO_POR_OUTRO"));
+        }
         catch (NaoEncontradoException ex)
         {
             await EscreverAsync(http, HttpStatusCode.NotFound, new ErroApi(ex.Message, "NAO_ENCONTRADO"));

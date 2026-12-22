@@ -242,6 +242,7 @@ public class AssinaturaService
     public async Task<(ResultadoAssinatura Resultado, Assinatura? Assinatura)> AlterarAssentosAsync(
         int assentos, CancellationToken ct = default)
     {
+        await using var trava = await _db.TravarAssentosAsync(ct);
         var assinatura = await ObterAtualAsync(ct);
         if (assinatura?.Plano is null)
         {
@@ -269,6 +270,7 @@ public class AssinaturaService
         {
             assinatura.AssentosContratados = novos;
             await _db.SaveChangesAsync(ct);
+            await trava.ConfirmarAsync(ct);
             Invalidar();
         }
 
