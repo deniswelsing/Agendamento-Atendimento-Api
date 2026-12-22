@@ -6,6 +6,7 @@ using AgendamentoAtendimento.Infrastructure.Persistencia;
 using AgendamentoAtendimento.Infrastructure.Servicos;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgendamentoAtendimento.Api.Controllers;
@@ -20,6 +21,7 @@ namespace AgendamentoAtendimento.Api.Controllers;
 /// </summary>
 [ApiController]
 [AllowAnonymous]
+[EnableRateLimiting(LimitesDeAcesso.Publico)]
 [Route("api/publico/{slug}")]
 [Produces("application/json")]
 public class PublicoController : ControllerBase
@@ -162,6 +164,7 @@ public class PublicoController : ControllerBase
     /// dá para consultar e desmarcar depois.
     /// </summary>
     [HttpPost("agendamentos")]
+    [EnableRateLimiting(LimitesDeAcesso.Marcar)]
     public async Task<ActionResult<AgendamentoPublicoDto>> Agendar(
         string slug, NovoAgendamentoPublicoRequest req, CancellationToken ct)
     {

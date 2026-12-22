@@ -9,6 +9,7 @@ using AgendamentoAtendimento.Infrastructure.Seguranca;
 using AgendamentoAtendimento.Infrastructure.Tenancy;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -21,23 +22,28 @@ namespace AgendamentoAtendimento.Api.Controllers;
 [ApiController]
 [Route("api/auth")]
 [AllowAnonymous]
+[EnableRateLimiting(LimitesDeAcesso.Sessao)]
 public class AuthController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly ContextoAtual _contexto;
     private readonly ServicoDeToken _token;
     private readonly OpcoesJwt _opcoes;
+    private readonly ProtecaoDeLogin _protecao;
 
     public AuthController(
-        AppDbContext db, ContextoAtual contexto, ServicoDeToken token, IOptions<OpcoesJwt> opcoes)
+        AppDbContext db, ContextoAtual contexto, ServicoDeToken token, IOptions<OpcoesJwt> opcoes,
+        ProtecaoDeLogin? protecao = null)
     {
         _db = db;
         _contexto = contexto;
         _token = token;
         _opcoes = opcoes.Value;
+        _protecao = protecao ?? new ProtecaoDeLogin();
     }
 
     [HttpPost("login")]
+    [EnableRateLimiting(LimitesDeAcesso.Entrar)]
     public async Task<ActionResult<LoginResponse>> Login(LoginRequest req, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(req.Login) || string.IsNullOrWhiteSpace(req.Senha))
@@ -50,6 +56,16 @@ public class AuthController : ControllerBase
         // O e-mail é gravado em minúsculas (é assim que o convite o normaliza): comparar
         // com o que foi digitado, do jeito que veio, recusava "Ana@Empresa.com".
         var email = req.Login.Trim().ToLowerInvariant();
+        if (email.Length > 200)
+        {
+            // Não cabe na coluna: não é conta de ninguém.
+            return Unauthorized(new ErroApi("Credenciais inválidas.", "CREDENCIAIS"));
+        }
+
+        if (!_protecao.PodeTentar(email, EnderecoDoCliente.Chave(HttpContext)))
+        {
+            return StatusCode(StatusCodes.Status429TooManyRequests, LimitesDeAcesso.MuitosPedidos);
+        }
 
         _contexto.IgnorarFiltroDeTenant = true;
         var consulta = _db.Usuarios
@@ -60,17 +76,16 @@ public class AuthController : ControllerBase
         {
             // O slug é gravado em minúsculas; "Clinica-B" digitado no celular é a mesma empresa.
             var slug = req.TenantSlug.Trim().ToLowerInvariant();
-            var tenantDoSlug = await _db.Tenants.FirstOrDefaultAsync(t => t.Slug.ToLower() == slug, ct);
-            if (tenantDoSlug is null)
-            {
-                return Unauthorized(new ErroApi("Credenciais inválidas.", "CREDENCIAIS"));
-            }
-            consulta = consulta.Where(u => u.TenantId == tenantDoSlug.Id);
+            // Empresa que não existe segue até a conferência, sem candidato nenhum: sair daqui
+            // responderia mais rápido e diria quais empresas existem.
+            var tenantDoSlug = await _db.Tenants.Where(t => t.Slug.ToLower() == slug)
+                .Select(t => t.Id).FirstOrDefaultAsync(ct);
+            consulta = consulta.Where(u => u.TenantId == tenantDoSlug);
         }
 
         var usuarios = await consulta.ToListAsync(ct);
         // Mensagem única para não revelar se o e-mail existe.
-        var conferem = usuarios.Where(u => HashSenha.Confere(req.Senha, u.SenhaHash)).ToList();
+        var conferem = await _protecao.QuemConfereAsync(usuarios, req.Senha, ct);
         if (conferem.Count == 0)
         {
             return Unauthorized(new ErroApi("Credenciais inválidas.", "CREDENCIAIS"));
@@ -203,6 +218,7 @@ public class AuthController : ControllerBase
     /// a mesma do login.
     /// </summary>
     [HttpPost("convite/aceitar")]
+    [EnableRateLimiting(LimitesDeAcesso.Entrar)]
     public async Task<ActionResult<LoginResponse>> AceitarConvite(AceitarConviteRequest req, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(req.Senha) || req.Senha.Length < TamanhoMinimoDaSenha)

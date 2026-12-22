@@ -155,6 +155,9 @@ builder.Services.AddSwaggerGen(opcoes =>
     });
 });
 
+// Quantas vezes a mesma origem tenta entrar ou marca pela página pública.
+builder.Services.AddLimitesDeAcesso(builder.Configuration);
+
 builder.Services.AddCors(opcoes => opcoes.AddDefaultPolicy(politica =>
     politica.AllowAnyHeader().AllowAnyMethod().AllowAnyOrigin()));
 
@@ -190,6 +193,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors();
+// Depois do CORS, para o painel conseguir ler o 429; antes de tudo que custa banco.
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseMiddleware<ContextoMiddleware>();
 // Antes da autorização: as permissões que decidem são as de agora, não as do token — e

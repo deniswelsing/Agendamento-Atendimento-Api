@@ -20,6 +20,12 @@ public static class HashSenha
         return $"{Iteracoes}.{Convert.ToBase64String(salt)}.{Convert.ToBase64String(hash)}";
     }
 
+    /// <summary>
+    /// O hash de uma senha sorteada e esquecida. Conferir contra ele nunca dá certo, mas
+    /// gasta o mesmo tempo que uma conferência de verdade.
+    /// </summary>
+    public static readonly string DeNinguem = Gerar(NovoTokenAleatorio());
+
     public static bool Confere(string senha, string? armazenado)
     {
         if (string.IsNullOrWhiteSpace(senha) || string.IsNullOrWhiteSpace(armazenado))

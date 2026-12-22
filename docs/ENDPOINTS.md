@@ -25,6 +25,7 @@ nesse formato — **400** `DADOS_INVALIDOS`, com `campos` dizendo quais falharam
 | 403 | falta a permissão exigida pela rota |
 | **402** | assinatura inativa, produto não coberto ou **time sem assento livre** |
 | 404 | registro não encontrado |
+| **429** | muitos pedidos da mesma origem em `/api/auth/**` ou `/api/publico/**` (`MUITAS_TENTATIVAS`); `Retry-After`, quando vem, diz em quantos segundos tentar de novo |
 
 ### Assinatura em dia, em toda rota
 

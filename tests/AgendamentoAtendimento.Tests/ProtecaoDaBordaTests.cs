@@ -22,6 +22,8 @@ public class ProtecaoDaBordaTests
         construtor.WebHost.UseUrls("http://127.0.0.1:0");
         construtor.Configuration.AddInMemoryCollection(config ?? new());
 
+        construtor.Services.AddLimitesDeAcesso(construtor.Configuration);
+
         var app = construtor.Build();
         if (conexaoDe is not null)
         {
@@ -32,6 +34,9 @@ public class ProtecaoDaBordaTests
             });
         }
         app.UseProxyConfiavel(app.Configuration);
+        app.UseRateLimiter();
+        app.MapPost("/entrar", () => "ok").RequireRateLimiting(LimitesDeAcesso.Entrar);
+        app.MapPost("/p/{slug}", () => "ok").RequireRateLimiting(LimitesDeAcesso.Marcar);
         app.MapGet("/ip", (HttpContext http) => EnderecoDoCliente.Ip(http));
         await app.StartAsync();
         return (app, new HttpClient { BaseAddress = new Uri(app.Urls.First()) });
@@ -109,5 +114,64 @@ public class ProtecaoDaBordaTests
         Assert.Equal(Chave("2001:db8:1:2::1"), Chave("2001:db8:1:2:ffff::9"));
         Assert.NotEqual(Chave("2001:db8:1:2::1"), Chave("2001:db8:1:3::1"));
         Assert.Equal("203.0.113.7", Chave("::ffff:203.0.113.7"));
+    }
+
+    [Fact]
+    public async Task Passou_do_limite_responde_429_no_formato_da_api_e_so_para_aquela_origem()
+    {
+        var (app, cliente) = await SubirAsync(new() { ["Limites:EntrarPorMinuto"] = "3" });
+        await using (app)
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.Equal(HttpStatusCode.OK, (await Pedir(cliente, "/entrar", "203.0.113.7", HttpMethod.Post)).StatusCode);
+            }
+
+            // O trecho que o próprio cliente inventou antes do proxy não troca a origem.
+            var recusa = await Pedir(cliente, "/entrar", "8.8.8.8, 203.0.113.7", HttpMethod.Post);
+            Assert.Equal(HttpStatusCode.TooManyRequests, recusa.StatusCode);
+            Assert.NotNull(recusa.Headers.RetryAfter);
+            Assert.Contains("\"code\":\"MUITAS_TENTATIVAS\"", await recusa.Content.ReadAsStringAsync());
+
+            Assert.Equal(HttpStatusCode.OK, (await Pedir(cliente, "/entrar", "203.0.113.8", HttpMethod.Post)).StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Marcar_conta_por_empresa_e_escrever_o_slug_de_outro_jeito_nao_escapa()
+    {
+        var (app, cliente) = await SubirAsync(new() { ["Limites:MarcacoesPorHora"] = "1" });
+        await using (app)
+        {
+            Assert.Equal(HttpStatusCode.OK, (await Pedir(cliente, "/p/minha-loja", null, HttpMethod.Post)).StatusCode);
+            Assert.Equal(HttpStatusCode.TooManyRequests, (await Pedir(cliente, "/p/Minha%20Loja", null, HttpMethod.Post)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await Pedir(cliente, "/p/outra", null, HttpMethod.Post)).StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Limite_zero_desliga()
+    {
+        var (app, cliente) = await SubirAsync(new() { ["Limites:MarcacoesPorHora"] = "0" });
+        await using (app)
+        {
+            for (var i = 0; i < 15; i++)
+            {
+                Assert.Equal(HttpStatusCode.OK, (await Pedir(cliente, "/p/loja", null, HttpMethod.Post)).StatusCode);
+            }
+        }
+    }
+
+    [Fact]
+    public void Insistir_do_mesmo_lugar_nao_tranca_a_conta_para_os_outros()
+    {
+        using var protecao = new ProtecaoDeLogin(porOrigem: 3, noTotal: 5);
+
+        Assert.Equal(3, Enumerable.Range(0, 50).Count(_ => protecao.PodeTentar("ana@x.com", "a")));
+        Assert.True(protecao.PodeTentar("ana@x.com", "b"));
+        Assert.True(protecao.PodeTentar("bia@x.com", "a"));
+        // O teto de todas as origens juntas.
+        Assert.True(protecao.PodeTentar("ana@x.com", "c"));
+        Assert.False(protecao.PodeTentar("ana@x.com", "d"));
     }
 }

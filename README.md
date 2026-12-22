@@ -46,6 +46,10 @@ próprio servidor e as redes privadas; `Proxy:Confiaveis` troca essa lista por I
 CIDR e `Proxy:Saltos` diz quantos proxies há em fila. Com um proxy fora da lista, ou com
 mais proxies do que `Saltos`, todos os clientes aparecem com o mesmo IP e dividem o limite.
 
+**Limites por origem.** Entrar, renovar a sessão e a página pública respondem 429 quando a
+mesma origem passa do limite. Os números ficam em `Limites:*` (zero desliga) e valem por
+instância da Api; por conta, as tentativas de senha contam em janelas de 15 minutos.
+
 ```bash
 dotnet test
 ```
