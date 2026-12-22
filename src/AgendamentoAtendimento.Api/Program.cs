@@ -173,6 +173,8 @@ builder.Services.Configure<GzipCompressionProviderOptions>(o => o.Level = Compre
 
 var app = builder.Build();
 
+// Antes de tudo: daqui em diante o IP da conexão é o do cliente, e não o do proxy.
+app.UseProxyConfiavel(app.Configuration);
 app.UseMiddleware<TratamentoDeErroMiddleware>();
 
 // Fora das rotas de autenticação: resposta com token e corpo comprimido juntos abrem a

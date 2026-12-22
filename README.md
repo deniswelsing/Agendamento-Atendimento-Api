@@ -40,8 +40,14 @@ Em `Development` a API aplica as migrations no start e semeia um tenant de demon
 compartilha sai como `{BaseUrl}/p/{slug}`. Vazio, a Api usa o próprio host — o que só
 serve quando o painel é servido pela mesma origem.
 
+**Atrás de proxy.** O IP do cliente (trilha de auditoria e limites) só sai de
+`X-Forwarded-For` quando a conexão vem de um proxy confiável. Por padrão são confiáveis o
+próprio servidor e as redes privadas; `Proxy:Confiaveis` troca essa lista por IPs ou faixas
+CIDR e `Proxy:Saltos` diz quantos proxies há em fila. Com um proxy fora da lista, ou com
+mais proxies do que `Saltos`, todos os clientes aparecem com o mesmo IP e dividem o limite.
+
 ```bash
-dotnet test           # 26 testes
+dotnet test
 ```
 
 ## Migrations

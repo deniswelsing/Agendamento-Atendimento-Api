@@ -28,8 +28,7 @@ public class ContextoMiddleware
     {
         contexto.Produto = http.Request.Headers[CabecalhoProduto].FirstOrDefault()
             ?? Produtos.Agendamento;
-        contexto.Ip = http.Request.Headers["X-Forwarded-For"].FirstOrDefault()
-            ?? http.Connection.RemoteIpAddress?.ToString();
+        contexto.Ip = EnderecoDoCliente.Ip(http);
 
         if (http.User.Identity?.IsAuthenticated == true)
         {
