@@ -256,6 +256,10 @@ public class AssinaturaController : ControllerBaseApi
             _contexto.IgnorarFiltroDeTenant = false;
         }
 
+        // Registrar e aplicar valem juntos ou não valem: com o evento gravado antes, uma falha
+        // no meio fazia a reentrega parecer repetida, e a compra paga nunca era aplicada.
+        await using var transacao = await _db.TravarGatewayAsync(evento.EventoId, ct);
+
         if (!await _assinaturas.RegistrarEventoAsync(
                 GatewayPagamento.Paddle, evento.EventoId, evento.Tipo, corpo, tenantId, ct))
         {
@@ -265,14 +269,37 @@ public class AssinaturaController : ControllerBaseApi
         var registro = await _db.EventosGateway
             .FirstAsync(e => e.Gateway == GatewayPagamento.Paddle && e.EventoExternoId == evento.EventoId, ct);
 
-        if (!evento.ConfirmaCompra || tenantId is not { } tenant)
+        if (tenantId is not { } tenant || (!evento.ConfirmaCompra && evento.EncerraCom is null))
         {
-            // Outros eventos (falha de cobrança, cancelamento…) ficam gravados, sem
-            // processamento automático por enquanto.
+            // Outros eventos (falha de cobrança, atraso…) ficam gravados, sem processamento
+            // automático por enquanto.
+            await transacao.ConfirmarAsync(ct);
             return Ok();
         }
 
         _contexto.AssumirTenant(tenant);
+        if (evento.EncerraCom is { } situacao)
+        {
+            registro.AssinaturaId = await _assinaturas.EncerrarPeloGatewayAsync(
+                GatewayPagamento.Paddle, evento.SubscriptionId, situacao, ct);
+            registro.Processado = registro.AssinaturaId is not null;
+            registro.ProcessadoEm = DateTimeOffset.UtcNow;
+            await _db.SaveChangesAsync(ct);
+            await transacao.ConfirmarAsync(ct);
+            _assinaturas.Invalidar();
+            return Ok();
+        }
+
+        if (await _assinaturas.CanceladaNoGatewayAsync(GatewayPagamento.Paddle, evento.SubscriptionId, ct))
+        {
+            // No Paddle o cancelamento é definitivo: um "ativa" desta mesma assinatura é um
+            // aviso antigo que chegou atrasado. Contratar de novo vem com outro número.
+            registro.Erro = "A assinatura já estava cancelada quando este evento chegou.";
+            await _db.SaveChangesAsync(ct);
+            await transacao.ConfirmarAsync(ct);
+            return Ok();
+        }
+
         var (resultado, assinatura) = await _assinaturas.AplicarCompraConfirmadaAsync(
             GatewayPagamento.Paddle, evento.PlanoId, evento.Ciclo, evento.Assentos, ct);
 
@@ -287,6 +314,9 @@ public class AssinaturaController : ControllerBaseApi
         registro.ProcessadoEm = DateTimeOffset.UtcNow;
         registro.Erro = resultado.Ok ? null : resultado.Mensagem;
         await _db.SaveChangesAsync(ct);
+        await transacao.ConfirmarAsync(ct);
+        // De novo, agora que está confirmado: quem leu no meio guardou o retrato antigo.
+        _assinaturas.Invalidar();
 
         return Ok();
     }

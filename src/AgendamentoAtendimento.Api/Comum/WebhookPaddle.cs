@@ -22,6 +22,17 @@ public sealed record EventoPaddle(
             string.Equals(Status, "active", StringComparison.OrdinalIgnoreCase),
         _ => false,
     };
+
+    /// <summary>
+    /// Eventos que param o acesso: a assinatura cancelada (o Paddle só avisa quando o período
+    /// pago acaba) e a pausada. Nulo é qualquer outro.
+    /// </summary>
+    public StatusAssinatura? EncerraCom => Tipo switch
+    {
+        "subscription.canceled" => StatusAssinatura.Cancelada,
+        "subscription.paused" => StatusAssinatura.Suspensa,
+        _ => null,
+    };
 }
 
 /// <summary>
@@ -86,8 +97,10 @@ public static class WebhookPaddle
             return false;
         }
 
-        var quando = DateTimeOffset.FromUnixTimeSeconds(segundos);
-        if ((agora - quando).Duration() > Tolerancia)
+        // Em segundos, e não como data: um número absurdo não cabe em DateTimeOffset.
+        var atual = agora.ToUnixTimeSeconds();
+        var tolerancia = (long)Tolerancia.TotalSeconds;
+        if (segundos < atual - tolerancia || segundos > atual + tolerancia)
         {
             return false;
         }

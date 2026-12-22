@@ -50,6 +50,9 @@ public static class TravaDeAgenda
     /// </summary>
     public const int EspacoDosAssentos = 0x41535354;
 
+    /// <summary>Espaço da trava de um evento de gateway: "GATE".</summary>
+    public const int EspacoDoGateway = 0x47415445;
+
     public static async Task<TransacaoDaAgenda> TravarAgendaAsync(
         this AppDbContext db, CancellationToken ct = default)
     {
@@ -123,6 +126,20 @@ public static class TravaDeAgenda
         var tenantId = db.Contexto.TenantId
             ?? throw new InvalidOperationException("Mexer nos assentos exige um tenant no contexto.");
         return TravarAsync(db, EspacoDosAssentos, unchecked((int)tenantId), ct);
+    }
+
+    /// <summary>
+    /// A trava de um evento de gateway: a mesma entrega duas vezes ao mesmo tempo espera a
+    /// primeira terminar, e aí já a encontra registrada.
+    /// </summary>
+    public static Task<TransacaoDaAgenda> TravarGatewayAsync(
+        this AppDbContext db, string eventoExternoId, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        // Qualquer conta fixa do texto serve: dois eventos com a mesma só dividem a fila.
+        var chave = BitConverter.ToInt32(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(eventoExternoId)));
+        return TravarAsync(db, EspacoDoGateway, chave, ct);
     }
 
     private static async Task<TransacaoDaAgenda> TravarAsync(

@@ -688,8 +688,11 @@ Assento só aumenta pelos caminhos de pagamento:
   de diferença — sem segredo configurado, recusa tudo com **401** `WEBHOOK_INVALIDO`), é
   idempotente pelo `event_id` e aplica plano, ciclo, assentos e status `Ativa` em
   `transaction.completed`/`transaction.paid` e em `subscription.created|activated|updated`
-  com status `active`. Os outros eventos ficam gravados em `eventos_gateway`, sem
-  processamento automático por enquanto.
+  com status `active`. `subscription.canceled` cancela e `subscription.paused` suspende,
+  quando é a assinatura em uso; depois de cancelada, um evento atrasado da mesma assinatura
+  não a reativa. O evento e o efeito dele são gravados juntos: se algo falhar, a reentrega
+  aplica. Os outros eventos ficam gravados em `eventos_gateway`, sem processamento
+  automático por enquanto.
 - **Google Play**: `POST /api/assinatura/google-play/confirmar` com `tipoCompra: "ASSENTO"`
   contrata os inclusos do plano mais a `quantidade` comprada.
 

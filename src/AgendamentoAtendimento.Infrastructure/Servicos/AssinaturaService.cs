@@ -339,6 +339,42 @@ public class AssinaturaService
     }
 
     /// <summary>
+    /// O gateway disse que a assinatura parou. Só vale para a que está em uso: cancelar uma
+    /// assinatura antiga não derruba quem já contratou outra, ou passou para o Google Play.
+    /// Devolve o id da assinatura alterada, ou nulo quando não era ela.
+    /// </summary>
+    public async Task<long?> EncerrarPeloGatewayAsync(
+        GatewayPagamento gateway, string? assinaturaNoGateway, StatusAssinatura situacao,
+        CancellationToken ct = default)
+    {
+        var assinatura = await ObterAtualAsync(ct);
+        if (assinatura is null || assinatura.Gateway != gateway
+            || string.IsNullOrEmpty(assinaturaNoGateway)
+            || assinatura.PaddleSubscriptionId != assinaturaNoGateway)
+        {
+            return null;
+        }
+
+        if (assinatura.Status != StatusAssinatura.Cancelada)
+        {
+            assinatura.Status = situacao;
+            assinatura.FimPeriodoDeGraca = null;
+            await _db.SaveChangesAsync(ct);
+            Invalidar();
+        }
+
+        return assinatura.Id;
+    }
+
+    /// <summary>Esta assinatura do gateway é a atual e já foi cancelada?</summary>
+    public async Task<bool> CanceladaNoGatewayAsync(
+        GatewayPagamento gateway, string? assinaturaNoGateway, CancellationToken ct = default) =>
+        !string.IsNullOrEmpty(assinaturaNoGateway)
+        && await ObterAtualAsync(ct) is { Status: StatusAssinatura.Cancelada } atual
+        && atual.Gateway == gateway
+        && atual.PaddleSubscriptionId == assinaturaNoGateway;
+
+    /// <summary>
     /// Registra o evento do gateway de forma idempotente. Devolve false quando o evento já
     /// tinha sido recebido — webhook reentregue não cobra nem libera duas vezes.
     /// </summary>

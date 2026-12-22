@@ -347,4 +347,61 @@ public class AssinaturaTests : IAsyncLifetime
 
         Assert.True(await PassaAsync("/api/clientes"));
     }
+
+    // ------------------------------------------------- assinatura que para no Paddle
+
+    private static string EventoDaAssinatura(string id, string tipo, string status, string sub = "sub_1") =>
+        "{\"event_id\":\"" + id + "\",\"event_type\":\"" + tipo + "\",\"data\":{\"id\":\"" + sub +
+        "\",\"status\":\"" + status + "\",\"custom_data\":{\"tenant_id\":\"1\"}}}";
+
+    private Task<IActionResult> EntregarAsync(string corpo) =>
+        ChamarWebhookAsync(corpo, WebhookPaddle.Assinar(corpo, Segredo, DateTimeOffset.UtcNow));
+
+    private async Task<StatusAssinatura> StatusAsync() =>
+        (await _db.Assinaturas.AsNoTracking().FirstAsync(a => a.TenantId == 1)).Status;
+
+    [Fact]
+    public async Task Cancelar_no_paddle_encerra_e_um_aviso_atrasado_nao_ressuscita()
+    {
+        await EntregarAsync(EventoPaddle("evt_a", "transaction.completed", 1, 12));
+
+        await EntregarAsync(EventoDaAssinatura("evt_b", "subscription.canceled", "canceled"));
+        Assert.Equal(StatusAssinatura.Cancelada, await StatusAsync());
+
+        await EntregarAsync(EventoDaAssinatura("evt_c", "subscription.updated", "active"));
+        Assert.Equal(StatusAssinatura.Cancelada, await StatusAsync());
+
+        // Contratar de novo é outra assinatura, e essa vale.
+        await EntregarAsync(EventoDaAssinatura("evt_d", "subscription.activated", "active", "sub_2"));
+        Assert.Equal(StatusAssinatura.Ativa, await StatusAsync());
+    }
+
+    [Fact]
+    public async Task Cancelar_uma_assinatura_antiga_nao_derruba_a_atual()
+    {
+        await EntregarAsync(EventoPaddle("evt_a", "transaction.completed", 1, 12));
+
+        await EntregarAsync(EventoDaAssinatura("evt_b", "subscription.canceled", "canceled", "sub_0"));
+
+        Assert.Equal(StatusAssinatura.Ativa, await StatusAsync());
+    }
+
+    [Fact]
+    public async Task Pausar_suspende_e_voltar_reativa()
+    {
+        await EntregarAsync(EventoPaddle("evt_a", "transaction.completed", 1, 12));
+
+        await EntregarAsync(EventoDaAssinatura("evt_b", "subscription.paused", "paused"));
+        Assert.Equal(StatusAssinatura.Suspensa, await StatusAsync());
+
+        await EntregarAsync(EventoDaAssinatura("evt_c", "subscription.updated", "active"));
+        Assert.Equal(StatusAssinatura.Ativa, await StatusAsync());
+        Assert.Equal(12, await ContratadosAsync(1));
+    }
+
+    [Theory]
+    [InlineData("9223372036854775807")]
+    [InlineData("-9223372036854775808")]
+    public void Horario_absurdo_no_cabecalho_do_webhook_e_so_uma_assinatura_invalida(string ts) =>
+        Assert.False(WebhookPaddle.AssinaturaValida($"ts={ts};h1=00", "{}", Segredo, DateTimeOffset.UtcNow));
 }
