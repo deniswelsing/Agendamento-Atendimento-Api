@@ -70,6 +70,18 @@ public sealed class RelogioDoTenant
         TimeOnly.FromDateTime(NoFuso(instante).DateTime);
 
     /// <summary>
+    /// Nas pontas do calendário (o ano 1 e o 9999) a conta do fuso e a do dia seguinte saem
+    /// da faixa que uma data comporta. Data assim é erro de quem pediu, e não do servidor.
+    /// </summary>
+    public static void ConferirFaixa(DateOnly data)
+    {
+        if (data.Year is < 1900 or > 2199)
+        {
+            throw new RecusaDeNegocioException("A data informada está fora da faixa aceita.", "DATA_INVALIDA");
+        }
+    }
+
+    /// <summary>
     /// A hora de parede da empresa como instante, em UTC — o Npgsql só grava
     /// timestamptz com deslocamento zero.
     ///
@@ -81,12 +93,7 @@ public sealed class RelogioDoTenant
     /// </summary>
     public DateTimeOffset Instante(DateOnly data, TimeOnly hora)
     {
-        // Nas pontas do calendário (o ano 1 e o 9999) a conta do fuso sai da faixa que uma
-        // data comporta. Data assim é erro de quem pediu, e não do servidor.
-        if (data.Year is < 1900 or > 2199)
-        {
-            throw new RecusaDeNegocioException("A data informada está fora da faixa aceita.", "DATA_INVALIDA");
-        }
+        ConferirFaixa(data);
 
         var fuso = Fuso;
         var parede = data.ToDateTime(hora, DateTimeKind.Unspecified);

@@ -192,6 +192,7 @@ public class PacotesController : ControllerBaseApi
         await GarantirServicosAsync(itensIds, ct);
 
         var inicio = req.InicioDoCicloAtual ?? Hoje;
+        RelogioDoTenant.ConferirFaixa(inicio);
         var pacote = new Pacote
         {
             PacoteModeloId = req.PacoteModeloId,
