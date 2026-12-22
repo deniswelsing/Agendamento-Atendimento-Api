@@ -176,4 +176,15 @@ public class TimeControllerTests : IAsyncLifetime
 
         Assert.NotNull((await _db.RefreshTokens.AsNoTracking().SingleAsync()).RevogadoEm);
     }
+
+    [Fact]
+    public async Task A_trilha_de_uma_inclusao_aponta_o_registro_criado()
+    {
+        var novo = await PerfilCom("agenda.ver");
+
+        var trilha = await _db.AuditLogs.AsNoTracking()
+            .Where(a => a.Entidade == nameof(Perfil) && a.Operacao == "INSERT").ToListAsync();
+        Assert.Contains(trilha, a => a.ChaveEntidade == novo.Id.ToString());
+        Assert.DoesNotContain(trilha, a => a.ChaveEntidade == "0");
+    }
 }

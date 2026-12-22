@@ -123,6 +123,7 @@ public class AppDbContext : DbContext
     {
         var agora = DateTimeOffset.UtcNow;
         var trilha = new List<AuditLog>();
+        var novas = new List<EntityEntry<Entidade>>();
 
         foreach (var entrada in ChangeTracker.Entries<Entidade>())
         {
@@ -148,6 +149,12 @@ public class AppDbContext : DbContext
 
             if (entrada.Entity is not AuditLog && entrada.Entity is IEntidadeDeTenant)
             {
+                if (entrada.State is EntityState.Added)
+                {
+                    novas.Add(entrada);
+                    continue;
+                }
+
                 var registro = MontarAuditoria(entrada);
                 if (registro is not null)
                 {
@@ -161,7 +168,26 @@ public class AppDbContext : DbContext
             AuditLogs.AddRange(trilha);
         }
 
-        return await base.SaveChangesAsync(cancellationToken);
+        if (novas.Count == 0)
+        {
+            return await base.SaveChangesAsync(cancellationToken);
+        }
+
+        // Quem dá o número do registro novo é o banco: a linha dele na trilha só pode ser
+        // escrita depois, ou apontaria para o registro 0. As duas gravações valem juntas.
+        await using var transacao = Database.IsRelational() && Database.CurrentTransaction is null
+            ? await Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        var gravadas = await base.SaveChangesAsync(cancellationToken);
+        AuditLogs.AddRange(novas.Select(n => MontarAuditoria(n, "INSERT")).OfType<AuditLog>());
+        gravadas += await base.SaveChangesAsync(cancellationToken);
+
+        if (transacao is not null)
+        {
+            await transacao.CommitAsync(cancellationToken);
+        }
+        return gravadas;
     }
 
     private void PreencherTenant(EntityEntry<Entidade> entrada)
@@ -176,11 +202,11 @@ public class AppDbContext : DbContext
                 $"Tentativa de gravar {entrada.Entity.GetType().Name} sem tenant no contexto.");
     }
 
-    private AuditLog? MontarAuditoria(EntityEntry<Entidade> entrada)
+    /// <param name="operacao">Dita por quem chama no registro novo, que aqui já foi gravado.</param>
+    private AuditLog? MontarAuditoria(EntityEntry<Entidade> entrada, string? operacao = null)
     {
-        var operacao = entrada.State switch
+        operacao ??= entrada.State switch
         {
-            EntityState.Added => "INSERT",
             EntityState.Modified => "UPDATE",
             EntityState.Deleted => "DELETE",
             _ => null,
