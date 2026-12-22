@@ -195,4 +195,92 @@ public class FaixaESugestoesTests : IAsyncLifetime
         // mostrar uma sugestão inventada.
         Assert.Empty(await _servico.SugestoesAsync(Segunda, Servicos));
     }
+
+    // ------------------------------------------------------------ leitura em lote
+
+    private async Task EncherAsync()
+    {
+        // Vinte dias com um pouco de tudo: dias cheios, meio cheios, fechados, com horário
+        // próprio e com ausência.
+        for (var i = 0; i < 20; i++)
+        {
+            var dia = Segunda.AddDays(i);
+            foreach (var hora in Enumerable.Range(9, 9).Where(h => i % 4 == 0 || (h + i) % 3 == 0))
+            {
+                var inicio = new DateTimeOffset(dia.ToDateTime(new TimeOnly(hora, 0)), TimeSpan.Zero);
+                _db.Agendamentos.Add(new Agendamento
+                {
+                    TenantId = 1, ClienteId = ClienteId, ResponsavelId = AnaId,
+                    Inicio = inicio, Fim = inicio.AddHours(1),
+                    Status = hora % 5 == 0 ? StatusAgendamento.Cancelado : StatusAgendamento.Agendado,
+                });
+            }
+        }
+        _db.ExcecoesHorarioFuncionamento.AddRange(
+            new ExcecaoHorarioFuncionamento { TenantId = 1, Data = Segunda.AddDays(2), Fechado = true, Motivo = "Feriado" },
+            new ExcecaoHorarioFuncionamento
+            {
+                TenantId = 1, Data = Segunda.AddDays(9), Abertura = new TimeOnly(12, 0), Fechamento = new TimeOnly(16, 0),
+            });
+        _db.ExcecoesHorarioStaff.Add(new ExcecaoHorarioStaff
+        {
+            TenantId = 1, UsuarioId = AnaId, Data = Segunda.AddDays(5), DiaInteiro = true,
+        });
+        await _db.SaveChangesAsync();
+    }
+
+    private static string Resumo(DiaDaAgenda d) =>
+        $"{d.Data} {d.Aberto} {d.MotivoFechado} {d.TotalAgendamentos} {d.MotivoSemEncaixe} "
+        + string.Join(",", d.Livres.Select(l => $"{l.Inicio:HHmm}/{l.ResponsavelId}"));
+
+    [Fact]
+    public async Task O_periodo_lido_de_uma_vez_responde_igual_a_cada_dia_sozinho()
+    {
+        await EncherAsync();
+
+        var periodo = await _servico.ObterPeriodoAsync(Segunda, Segunda.AddDays(24), 0, itensIds: Servicos);
+
+        Assert.Equal(25, periodo.Count);
+        foreach (var dia in periodo)
+        {
+            var sozinho = new DisponibilidadeService(_db, _contexto, RelogioDeTeste.Utc);
+            Assert.Equal(Resumo(await sozinho.ObterDiaAsync(dia.Data, 0, itensIds: Servicos)), Resumo(dia));
+        }
+    }
+
+    [Fact]
+    public async Task As_sugestoes_atravessam_os_lotes_e_respeitam_o_comeco_pedido()
+    {
+        await EncherAsync();
+        var aPartirDe = new DateTimeOffset(Segunda.AddDays(6).ToDateTime(new TimeOnly(15, 30)), TimeSpan.Zero);
+
+        var sugestoes = await _servico.SugestoesAsync(
+            Segunda, Servicos, diasSugeridos: 6, slotsPorDia: 2, aPartirDe: aPartirDe);
+
+        var esperado = new List<string>();
+        for (var i = 0; esperado.Count < 6; i++)
+        {
+            var dia = await _servico.ObterDiaAsync(Segunda.AddDays(i), 0, itensIds: Servicos);
+            var horas = dia.Livres.Where(l => l.Inicio >= aPartirDe).Take(2).Select(l => $"{l.Inicio:HHmm}").ToList();
+            if (horas.Count > 0)
+            {
+                esperado.Add($"{dia.Data} {string.Join(",", horas)}");
+            }
+        }
+        Assert.Equal(esperado, sugestoes.Select(x => $"{x.Data} {string.Join(",", x.Slots.Select(l => $"{l.Inicio:HHmm}"))}"));
+    }
+
+    [Fact]
+    public async Task Depois_de_ler_em_lote_a_conferencia_para_gravar_le_o_banco_de_novo()
+    {
+        await _servico.ObterPeriodoAsync(Segunda, Segunda.AddDays(6), 0, itensIds: Servicos);
+        var nove = new DateTimeOffset(Segunda.ToDateTime(new TimeOnly(9, 0)), TimeSpan.Zero);
+        _db.Agendamentos.Add(new Agendamento
+        {
+            TenantId = 1, ClienteId = ClienteId, ResponsavelId = AnaId, Inicio = nove, Fim = nove.AddHours(1),
+        });
+        await _db.SaveChangesAsync();
+
+        Assert.Null(await _servico.MontarAtribuicoesAsync(nove, Servicos));
+    }
 }

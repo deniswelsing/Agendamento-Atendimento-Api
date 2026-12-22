@@ -213,9 +213,7 @@ public class DisponibilidadeService
 
         var horarioEmpresa = await HorarioDaEmpresaAsync(diaDaSemana, ct);
 
-        var excecaoEmpresa = await _db.ExcecoesHorarioFuncionamento
-            .AsNoTracking()
-            .FirstOrDefaultAsync(e => e.Data == data, ct);
+        var excecaoEmpresa = await ExcecaoDaEmpresaAsync(data, ct);
 
         var agendamentosDoDia = await AgendamentosDoDiaAsync(data, ct);
         if (ignorarAgendamentoId is { } ignorar)
@@ -698,8 +696,7 @@ public class DisponibilidadeService
 
         var diaDaSemana = data.DayOfWeek;
         var horarioEmpresa = await HorarioDaEmpresaAsync(diaDaSemana, ct);
-        var excecaoEmpresa = await _db.ExcecoesHorarioFuncionamento.AsNoTracking()
-            .FirstOrDefaultAsync(e => e.Data == data, ct);
+        var excecaoEmpresa = await ExcecaoDaEmpresaAsync(data, ct);
 
         if (excecaoEmpresa?.Fechado ?? !(horarioEmpresa?.Aberto ?? false))
         {
@@ -832,21 +829,45 @@ public class DisponibilidadeService
             TimeOnly? horaAte = null,
             int diasSugeridos = 3,
             int slotsPorDia = 3,
-            long? clienteId = null)
+            long? clienteId = null,
+            // Antes disto não serve: é a antecedência mínima da página pública.
+            DateTimeOffset? aPartirDe = null)
     {
         var sugestoes = new List<(DateOnly, IReadOnlyList<SlotDisponivel>)>();
 
-        for (var i = 0; i <= limiteDias && sugestoes.Count < diasSugeridos; i++)
+        // Sem ninguém para atender, dia nenhum tem encaixe.
+        if ((await AtendentesAsync(responsavelId, ct)).Count == 0)
         {
-            var data = de.AddDays(i);
-            var dia = await ObterDiaAsync(
-                data, 0, responsavelId, ct, itensIds, null, responsaveisPorItem, etapasPorItem,
-                horaDe, horaAte, clienteId);
+            return sugestoes;
+        }
 
-            if (dia.Livres.Count > 0)
+        try
+        {
+            for (var i = 0; i <= limiteDias && sugestoes.Count < diasSugeridos; i++)
             {
-                sugestoes.Add((data, dia.Livres.Take(slotsPorDia).ToList()));
+                var data = de.AddDays(i);
+                if (i % DiasPorLote == 0)
+                {
+                    // Uma semana por vez: quase sempre a resposta já está na primeira.
+                    _lote = await LerLoteAsync(
+                        data, de.AddDays(Math.Min(limiteDias, i + DiasPorLote - 1)), ct);
+                }
+
+                var dia = await ObterDiaAsync(
+                    data, 0, responsavelId, ct, itensIds, null, responsaveisPorItem, etapasPorItem,
+                    horaDe, horaAte, clienteId);
+                var servem = dia.Livres.Where(s => aPartirDe is null || s.Inicio >= aPartirDe)
+                    .Take(slotsPorDia).ToList();
+
+                if (servem.Count > 0)
+                {
+                    sugestoes.Add((data, servem));
+                }
             }
+        }
+        finally
+        {
+            _lote = null;
         }
 
         return sugestoes;
@@ -872,13 +893,21 @@ public class DisponibilidadeService
         }
 
         var dias = new List<DiaDaAgenda>();
-        for (var data = de; data <= ate; data = data.AddDays(1))
+        try
         {
-            // A semana conta o que o dia mostra: sem as escolhas aqui, o calendário
-            // prometeria encaixe em dias que a tela abriria vazios.
-            dias.Add(await ObterDiaAsync(
-                data, duracaoMinutos, responsavelId, ct, itensIds, null,
-                responsaveisPorItem, etapasPorItem, horaDe, horaAte, clienteId));
+            _lote = await LerLoteAsync(de, ate, ct);
+            for (var data = de; data <= ate; data = data.AddDays(1))
+            {
+                // A semana conta o que o dia mostra: sem as escolhas aqui, o calendário
+                // prometeria encaixe em dias que a tela abriria vazios.
+                dias.Add(await ObterDiaAsync(
+                    data, duracaoMinutos, responsavelId, ct, itensIds, null,
+                    responsaveisPorItem, etapasPorItem, horaDe, horaAte, clienteId));
+            }
+        }
+        finally
+        {
+            _lote = null;
         }
         return dias;
     }
@@ -931,18 +960,56 @@ public class DisponibilidadeService
         return dia.Livres.FirstOrDefault(s => s.Inicio == inicio)?.Atribuicoes;
     }
 
+    /// <summary>
+    /// O que muda dia a dia (agendamentos, exceções, ausências) de um período, lido de uma
+    /// vez. Só as leituras de vários dias o usam, e ele não sobrevive a elas: quem confere
+    /// para gravar tem de reler sob a trava, e não de um retrato tirado antes.
+    /// </summary>
+    private sealed record LoteDeDias(
+        DateOnly De, DateOnly Ate,
+        List<Agendamento> Agendamentos,
+        List<ExcecaoHorarioFuncionamento> Excecoes,
+        List<ExcecaoHorarioStaff> Ausencias)
+    {
+        public bool Tem(DateOnly data) => data >= De && data <= Ate;
+    }
+
+    private const int DiasPorLote = 7;
+
+    private LoteDeDias? _lote;
+
+    private async Task<LoteDeDias> LerLoteAsync(DateOnly de, DateOnly ate, CancellationToken ct) => new(
+        de, ate,
+        await AgendamentosEntreAsync(_relogio.InicioDoDia(de), _relogio.FimDoDia(ate), ct),
+        await _db.ExcecoesHorarioFuncionamento.AsNoTracking()
+            .Where(e => e.Data >= de && e.Data <= ate).ToListAsync(ct),
+        await _db.ExcecoesHorarioStaff.AsNoTracking()
+            .Where(e => e.Data >= de && e.Data <= ate).ToListAsync(ct));
+
+    private async Task<ExcecaoHorarioFuncionamento?> ExcecaoDaEmpresaAsync(DateOnly data, CancellationToken ct) =>
+        _lote is { } lote && lote.Tem(data)
+            ? lote.Excecoes.FirstOrDefault(e => e.Data == data)
+            : await _db.ExcecoesHorarioFuncionamento.AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Data == data, ct);
+
     private async Task<List<Agendamento>> AgendamentosDoDiaAsync(DateOnly data, CancellationToken ct)
     {
         var inicioDia = _relogio.InicioDoDia(data);
         var fimDia = _relogio.FimDoDia(data);
-        return await _db.Agendamentos
+        return _lote is { } lote && lote.Tem(data)
+            ? lote.Agendamentos.Where(a => a.Inicio < fimDia && a.Fim > inicioDia).ToList()
+            : await AgendamentosEntreAsync(inicioDia, fimDia, ct);
+    }
+
+    private Task<List<Agendamento>> AgendamentosEntreAsync(
+        DateTimeOffset inicio, DateTimeOffset fim, CancellationToken ct) =>
+        _db.Agendamentos
             .AsNoTracking()
             // Os itens vêm junto porque a ocupação pode ser por serviço: aí quem presta
             // só o segundo fica livre durante o primeiro.
             .Include(a => a.Itens)
-            .Where(a => a.Inicio < fimDia && a.Fim > inicioDia && a.Status != StatusAgendamento.Cancelado)
+            .Where(a => a.Inicio < fim && a.Fim > inicio && a.Status != StatusAgendamento.Cancelado)
             .ToListAsync(ct);
-    }
 
     /// <summary>
     /// Restringe os atendentes aos que sabem prestar **todos** os serviços pedidos — um
@@ -1012,16 +1079,26 @@ public class DisponibilidadeService
         var atendentes = await AtendentesAsync(null, ct);
         var livres = new List<PessoaResumo>();
 
-        foreach (var quem in atendentes)
+        // O dia é o mesmo para todos: lido uma vez, e não de novo a cada pessoa.
+        var primeiro = atendimentoInicio is { } comeco && comeco < inicio ? comeco : inicio;
+        try
         {
-            var pode = await PodePrestarAsync(
-                quem.Id, itemCatalogoId, inicio, fim, ignorarAgendamentoId, ct,
-                atendimentoInicio, atendimentoFim);
-
-            if (pode)
+            _lote = await LerLoteAsync(_relogio.DataLocal(primeiro), _relogio.DataLocal(inicio), ct);
+            foreach (var quem in atendentes)
             {
-                livres.Add(new PessoaResumo(quem.Id, quem.Nome));
+                var pode = await PodePrestarAsync(
+                    quem.Id, itemCatalogoId, inicio, fim, ignorarAgendamentoId, ct,
+                    atendimentoInicio, atendimentoFim);
+
+                if (pode)
+                {
+                    livres.Add(new PessoaResumo(quem.Id, quem.Nome));
+                }
             }
+        }
+        finally
+        {
+            _lote = null;
         }
 
         return livres;
@@ -1043,7 +1120,8 @@ public class DisponibilidadeService
     // time) não muda no meio de uma requisição, e a grade a relia a cada dia calculado:
     // uma semana, um mês ou as sugestões de 30 dias viravam centenas de consultas iguais.
     // Fica lida uma vez por instância — o serviço é por requisição. O que muda dia a dia
-    // (agendamentos, exceções, ausências) continua sendo lido a cada dia.
+    // (agendamentos, exceções, ausências) é lido a cada dia, ou por lote nas leituras de
+    // vários dias (LoteDeDias).
     // ------------------------------------------------------------------------------
     private List<HorarioFuncionamento>? _funcionamento;
     private List<HorarioStaff>? _jornadas;
@@ -1171,7 +1249,9 @@ public class DisponibilidadeService
     }
 
     private async Task<List<ExcecaoHorarioStaff>> AusenciasAsync(DateOnly data, CancellationToken ct) =>
-        await _db.ExcecoesHorarioStaff.AsNoTracking().Where(e => e.Data == data).ToListAsync(ct);
+        _lote is { } lote && lote.Tem(data)
+            ? lote.Ausencias.Where(e => e.Data == data).ToList()
+            : await _db.ExcecoesHorarioStaff.AsNoTracking().Where(e => e.Data == data).ToListAsync(ct);
 
     private static bool ColideComPausa(TimeOnly inicio, TimeOnly fim, TimeOnly? pausaInicio, TimeOnly? pausaFim) =>
         pausaInicio is not null && pausaFim is not null && inicio < pausaFim && fim > pausaInicio;

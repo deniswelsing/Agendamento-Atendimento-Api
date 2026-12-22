@@ -183,26 +183,16 @@ public class PaginaPublicaService
         // Dia sem horário não pode ser o fim da conversa com quem está marcando sozinho:
         // ou ele acha os próximos dias aqui, ou fecha a página. As mesmas regras valem —
         // a janela da agenda online e a antecedência mínima.
-        var sugestoes = new List<SugestaoDeDia>();
-        if (livres.Count == 0)
+        IReadOnlyList<SugestaoDeDia> sugestoes = Array.Empty<SugestaoDeDia>();
+        // Antes da primeira data permitida não há o que sugerir: a procura começa nela.
+        var procurarDe = data < primeira ? primeira : data.AddDays(1);
+        if (livres.Count == 0 && procurarDe <= ultima)
         {
-            for (var i = 1; i <= 30 && sugestoes.Count < 3; i++)
-            {
-                var outro = data.AddDays(i);
-                if (outro > ultima)
-                {
-                    break;
-                }
-
-                var diaSeguinte = await _disponibilidade.ObterDiaAsync(
-                    outro, duracao, escolher, ct, itensIds);
-                var horarios = diaSeguinte.Livres.Where(s => s.Inicio >= limite).Take(3).ToList();
-
-                if (horarios.Count > 0)
-                {
-                    sugestoes.Add(new SugestaoDeDia(outro, horarios));
-                }
-            }
+            sugestoes = (await _disponibilidade.SugestoesAsync(
+                    procurarDe, itensIds, escolher,
+                    Math.Min(29, ultima.DayNumber - procurarDe.DayNumber), ct, aPartirDe: limite))
+                .Select(s => new SugestaoDeDia(s.Data, s.Slots))
+                .ToList();
         }
 
         return (ResultadoPublico.Sucesso, dia with { Livres = livres, Sugestoes = sugestoes });
