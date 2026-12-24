@@ -60,7 +60,32 @@ public sealed class ProtecaoDeLogin : IDisposable
                 return Array.Empty<Usuario>();
             }
 
-            return comSenha.Where(u => HashSenha.Confere(senha, u.SenhaHash)).ToList();
+            var conferem = new List<Usuario>();
+            foreach (var usuario in comSenha)
+            {
+                // Quem desistiu de esperar não segura a vaga dos outros.
+                ct.ThrowIfCancellationRequested();
+                if (HashSenha.Confere(senha, usuario.SenhaHash))
+                {
+                    conferem.Add(usuario);
+                }
+            }
+
+            return conferem;
+        }
+        finally
+        {
+            _vagas.Release();
+        }
+    }
+
+    /// <summary>O hash de uma senha nova custa o mesmo que conferir uma: espera a mesma vaga.</summary>
+    public async Task<string> GerarHashAsync(string senha, CancellationToken ct)
+    {
+        await _vagas.WaitAsync(ct);
+        try
+        {
+            return HashSenha.Gerar(senha);
         }
         finally
         {

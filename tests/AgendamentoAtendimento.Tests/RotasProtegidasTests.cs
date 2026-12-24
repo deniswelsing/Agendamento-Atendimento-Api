@@ -26,12 +26,15 @@ public class RotasProtegidasTests
     private static readonly Dictionary<string, string> SemPermissaoPorProjeto = new()
     {
         ["AuthController.Login"] = "ninguém tem permissão antes de entrar",
+        ["AuthController.Cadastro"] = "abre a conta: quem ainda não tem uma não tem permissão",
         ["AuthController.Refresh"] = "renova a sessão de quem já entrou, pelo token",
         ["AuthController.Logout"] = "sair nunca pode depender de permissão",
         ["AuthController.SessaoIrma"] = "abre a sessão do app irmão pelo refresh token, como o refresh",
         ["AuthController.Convite"] = "quem foi convidado ainda não tem conta: vale o token do link",
         ["AuthController.AceitarConvite"] = "idem: é o aceite que cria a senha",
         ["AssinaturaController.ReceberWebhookPaddle"] = "chamado pelo Paddle, protegido pela assinatura HMAC",
+        ["AssinaturaController.Vitrine"] = "planos e preços da página de venda, para quem não tem conta",
+        ["AssinaturaController.PaginaDePagamento"] = "o token público que abre a tela de pagar",
         ["BootstrapController.Obter"] = "é o que DIZ ao app quais permissões o usuário tem",
         ["PerfisController.Catalogo"] = "catálogo de chaves, não dados da empresa",
         ["AssinaturaController.Recursos"] = "catálogo de recursos dos planos, não dados",

@@ -108,11 +108,7 @@ public class CadastrosHorariosEPacotesTests : IAsyncLifetime
     {
         _db.Planos.Add(new Plano { Id = 7, Codigo = "BASIC", Nome = "Basic", UsuariosIncluidos = 1, LimiteUsuarios = 1, Ativo = true });
         await _db.SaveChangesAsync();
-        var assinatura = new AssinaturaController(_db, new AssinaturaService(_db),
-            new ConfigurationBuilder().Build(), _contexto)
-        {
-            ControllerContext = ContextoDoController.Com("*"),
-        };
+        var assinatura = new PaddleDeTeste().Controller(_db, _contexto);
 
         var recusa = await Assert.ThrowsAsync<RegraDeNegocioException>(
             () => assinatura.Cotar(new CotacaoRequest(7, CicloCobranca.Mensal, 8), default));
@@ -170,7 +166,7 @@ public class CadastrosHorariosEPacotesTests : IAsyncLifetime
         segunda.TurnoId = turno.Id;
         await _db.SaveChangesAsync();
 
-        var horarios = new HorariosController(_db, RelogioDeTeste.Utc) { ControllerContext = ContextoDoController.Com("*") };
+        var horarios = new HorariosController(_db, RelogioDeTeste.Utc, new AssinaturaService(_db)) { ControllerContext = ContextoDoController.Com("*") };
         await horarios.SalvarStaff(_anaId, new[]
         {
             new HorarioStaffRequest(_anaId, DayOfWeek.Monday, new TimeOnly(8, 0), new TimeOnly(12, 0), null, null, true, turno.Id),
@@ -187,7 +183,7 @@ public class CadastrosHorariosEPacotesTests : IAsyncLifetime
     [Fact]
     public async Task Pausa_invertida_na_jornada_e_recusada()
     {
-        var horarios = new HorariosController(_db, RelogioDeTeste.Utc) { ControllerContext = ContextoDoController.Com("*") };
+        var horarios = new HorariosController(_db, RelogioDeTeste.Utc, new AssinaturaService(_db)) { ControllerContext = ContextoDoController.Com("*") };
 
         var recusa = await Assert.ThrowsAsync<RegraDeNegocioException>(() => horarios.SalvarStaff(_anaId, new[]
         {

@@ -39,6 +39,10 @@ builder.Services.AddScoped<RelogioDoTenant>();
 
 builder.Services.AddScoped<DisponibilidadeService>();
 builder.Services.AddScoped<AssinaturaService>();
+builder.Services.AddScoped<CadastroDeEmpresaService>();
+builder.Services.AddSingleton<ConfiguracaoDoPaddle>();
+builder.Services.AddHttpClient<ClientePaddle>();
+builder.Services.AddScoped<ComprasNoPaddle>();
 // O retrato da assinatura por tenant, para a checagem que roda em toda requisição.
 builder.Services.AddSingleton<CacheDeAssinatura>();
 // O retrato do acesso de cada usuário (ativo e permissões), para a conferência por requisição.

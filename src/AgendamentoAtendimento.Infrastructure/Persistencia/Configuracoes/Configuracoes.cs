@@ -452,6 +452,7 @@ public class PlanoConfig : IEntityTypeConfiguration<Plano>
         b.Property(p => p.PlayProductId).HasMaxLength(100);
         b.Property(p => p.PlayBasePlanIdMensal).HasMaxLength(100);
         b.Property(p => p.PlayBasePlanIdAnual).HasMaxLength(100);
+        b.Ignore(p => p.Gratuito);
         b.HasIndex(p => p.Codigo).IsUnique();
     }
 }
@@ -467,6 +468,7 @@ public class AssinaturaConfig : IEntityTypeConfiguration<Assinatura>
         b.Property(a => a.PlayPurchaseTokenAssentos).HasMaxLength(400);
         b.Property(a => a.GerenciamentoUrl).HasMaxLength(500);
         b.Ignore(a => a.LiberaAcesso);
+        b.Ignore(a => a.CobradaPeloPaddle);
         b.HasOne(a => a.Tenant).WithMany().HasForeignKey(a => a.TenantId)
             .OnDelete(DeleteBehavior.Cascade);
         b.HasOne(a => a.Plano).WithMany().HasForeignKey(a => a.PlanoId)
@@ -496,6 +498,7 @@ public class EventoGatewayConfig : IEntityTypeConfiguration<EventoGateway>
         b.Property(e => e.Tipo).HasMaxLength(100).IsRequired();
         b.Property(e => e.Payload).HasColumnType("jsonb").IsRequired();
         b.Property(e => e.Erro).HasMaxLength(2000);
+        b.Property(e => e.AssinaturaSobrando).HasMaxLength(100);
         // Chave de idempotência: webhook reentregue não processa duas vezes.
         b.HasIndex(e => new { e.Gateway, e.EventoExternoId }).IsUnique();
     }

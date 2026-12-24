@@ -53,6 +53,9 @@ public static class TravaDeAgenda
     /// <summary>Espaço da trava de um evento de gateway: "GATE".</summary>
     public const int EspacoDoGateway = 0x47415445;
 
+    /// <summary>Espaço da trava de abrir conta: "CADA". É uma só para a Api inteira.</summary>
+    public const int EspacoDoCadastro = 0x43414441;
+
     public static async Task<TransacaoDaAgenda> TravarAgendaAsync(
         this AppDbContext db, CancellationToken ct = default)
     {
@@ -140,6 +143,17 @@ public static class TravaDeAgenda
         var chave = BitConverter.ToInt32(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(eventoExternoId)));
         return TravarAsync(db, EspacoDoGateway, chave, ct);
+    }
+
+    /// <summary>
+    /// A trava de abrir conta: uma empresa nova de cada vez. O endereço dela é escolhido pelo
+    /// que está livre, e duas empresas com o mesmo nome no mesmo instante escolheriam o mesmo.
+    /// </summary>
+    public static Task<TransacaoDaAgenda> TravarCadastroAsync(
+        this AppDbContext db, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        return TravarAsync(db, EspacoDoCadastro, 0, ct);
     }
 
     private static async Task<TransacaoDaAgenda> TravarAsync(

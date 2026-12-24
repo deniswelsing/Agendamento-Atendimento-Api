@@ -47,8 +47,8 @@ próprio servidor e as redes privadas; `Proxy:Confiaveis` troca essa lista por I
 CIDR e `Proxy:Saltos` diz quantos proxies há em fila. Com um proxy fora da lista, ou com
 mais proxies do que `Saltos`, todos os clientes aparecem com o mesmo IP e dividem o limite.
 
-**Limites por origem.** Entrar, abrir convite e a página pública respondem 429 quando a
-mesma origem passa do limite. Os números ficam em `Limites:*` (zero desliga) e valem por
+**Limites por origem.** Entrar, abrir conta, abrir convite e a página pública respondem 429
+quando a mesma origem passa do limite. Os números ficam em `Limites:*` (zero desliga) e valem por
 instância da Api; por conta, as tentativas de senha contam em janelas de 15 minutos.
 Em `Development` vêm desligados, para os testes do painel poderem entrar à vontade.
 
@@ -78,6 +78,7 @@ Migrations existentes:
 | `Inicial` | 22 tabelas, índices e chaves do modelo inteiro |
 | `IndicesUnicosIgnoramExcluidos` | torna os 8 índices únicos parciais (`WHERE excluido = false`), para que um registro excluído logicamente não continue segurando a chave |
 | `IndicesPorEmail` | índices por e-mail em minúsculas em `usuarios` e `clientes`, para o login e a página pública |
+| `VendaPeloPaddle` | `estado_do_gateway_em` em `assinaturas` (de quando é, no gateway, o estado gravado aqui: é o que faz um aviso atrasado ser reconhecido) e `assinatura_sobrando` em `eventos_gateway` (a que falta cancelar depois de uma compra em dobro) |
 
 Em produção, deixe `Banco:AplicarMigrationsNoStartup: false` e rode
 `dotnet ef database update` (ou o script gerado por `dotnet ef migrations script`) no
@@ -120,13 +121,51 @@ tela de compra de assento. A assinatura é conferida em **toda** rota autenticad
 aumentar assentos pelo `PUT /api/assinatura/assentos` responde 402
 `ASSENTOS_EXIGEM_PAGAMENTO` — assento a mais só entra pelo checkout.
 
+**A empresa abre a conta sozinha.** `POST /api/auth/cadastro` cria a empresa, os perfis, o
+horário de funcionamento, as formas de recebimento e a pessoa que abriu (administradora, e
+atendendo), já no plano de entrada. O que nasce está em `EmpresaPadrao`, o mesmo ponto de
+partida da demonstração. No plano sem jornada por pessoa, a jornada de quem segue o horário
+da empresa acompanha a mudança dele: sem isso, abrir um dia a mais não abriria horário nenhum
+na agenda. Folga, turno e hora própria, de quando o plano era maior, ficam como estavam.
+
+## Vender pelo Paddle
+
+Sem estas chaves a Api não cobra ninguém: a vitrine diz que os planos pagos não estão à
+venda e o checkout responde `PADDLE_NAO_CONFIGURADO`. Nenhuma delas vai para o repositório,
+que é público: use variáveis de ambiente (`Paddle__ApiKey`, `Paddle__Precos__PLATINUM__Mensal`…).
+
+1. **Preços.** No Paddle, em Catalog, crie os preços mensal e anual do Platinum e do Ultimate,
+   e um preço mensal e um anual para a pessoa adicional. Os valores são os da tabela de planos
+   (a compra é recusada com `PRECO_DIVERGENTE` se não baterem). No da pessoa adicional, suba a
+   quantidade máxima, que nasce em 100. Deixe a conversão automática de moeda desligada: a
+   tabela é em dólar.
+
+   | Configuração | O que é |
+   |---|---|
+   | `Paddle:Precos:PLATINUM:Mensal` e `:Anual` | id do preço, `pri_…` |
+   | `Paddle:Precos:ULTIMATE:Mensal` e `:Anual` | id do preço, `pri_…` |
+   | `Paddle:Precos:PESSOA_ADICIONAL:Mensal` e `:Anual` | cada pessoa além das que o plano inclui |
+
+2. **Chaves.** Em Developer tools, crie a chave da API (`Paddle:ApiKey`, com permissão de
+   escrita em transações e assinaturas) e o token do navegador (`Paddle:ClientToken`). O token é
+   público; a chave, não.
+3. **Página de pagamento.** `Web:BaseUrl` é o endereço do painel, na versão que já tem a
+   página `/pagamento`. Em Checkout settings, ponha `{Web:BaseUrl}/pagamento` como link de
+   pagamento padrão e peça a aprovação do domínio.
+4. **Avisos.** Em Notifications, crie um destino para `{Api}/api/assinatura/paddle/webhook` com
+   os eventos `subscription.created`, `subscription.updated` e `transaction.completed`. O
+   segredo dele é `Paddle:WebhookSecret`.
+
+Para ensaiar sem cobrar, use uma conta de testes do Paddle: as chaves dela, o token que começa
+com `test_` e `Paddle:ApiBase` em `https://sandbox-api.paddle.com`.
+
 ## Endpoints
 
 Documentação completa em [`docs/ENDPOINTS.md`](docs/ENDPOINTS.md).
 
 | Área | Rotas |
 |---|---|
-| Autenticação | `POST /api/auth/{login,refresh,sessao-irma,logout}`, `GET /api/auth/convite/{token}`, `POST /api/auth/convite/aceitar` |
+| Autenticação | `POST /api/auth/{cadastro,login,refresh,sessao-irma,logout}`, `GET /api/auth/convite/{token}`, `POST /api/auth/convite/aceitar` |
 | Bootstrap | `GET /api/bootstrap` — usuário, permissões, telas, time, formas, horários, rótulos |
 | Clientes | CRUD em `/api/clientes` |
 | Catálogo | CRUD em `/api/catalogo/itens` |
@@ -136,13 +175,15 @@ Documentação completa em [`docs/ENDPOINTS.md`](docs/ENDPOINTS.md).
 | Horários | `/api/horarios/funcionamento`, `/staff` e as exceções de cada um |
 | Time | CRUD em `/api/time/membros` + `/membros/{id}/convite` (link de convite) |
 | Perfis | CRUD em `/api/perfis` + `/catalogo` |
-| Assinatura | `/api/assinatura/{planos,atual,cotacao,assentos}`, Paddle (checkout e webhook) e Google Play |
+| Assinatura | `/api/assinatura/{vitrine,planos,atual,cotacao,assentos,gratuito}`, Paddle (compra, troca, gerenciar e webhook) e Google Play |
 | Painel | `GET /api/dashboard/resumo` |
 
 ## Pendências conhecidas
 
-As chamadas externas dos gateways estão isoladas e **ainda não implementadas**:
-`CriarTransacaoPaddleAsync` e `ValidarCompraPlayAsync` em `AssinaturaController` lançam
-erro explicando o que falta configurar (a transação do Paddle precisa levar o `custom_data`
-de `WebhookPaddle.DadosDaCompra`, que o webhook usa para aplicar os assentos comprados). Todo o resto do fluxo de assinatura (planos,
-cotação, assentos, entitlement por produto) está pronto e coberto por testes.
+A validação da compra do Google Play **ainda não está implementada**: `ValidarCompraPlayAsync`,
+em `AssinaturaController`, responde `PLAY_NAO_IMPLEMENTADO`. A venda pelo Paddle está pronta e
+coberta por testes, sem ter sido usada ainda com uma conta de verdade: falta configurá-la como
+descrito acima.
+
+Não há envio de e-mail nesta instalação. Quem abre a conta não confirma o endereço, e não
+existe recuperação de senha.

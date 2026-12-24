@@ -5,9 +5,9 @@ using AgendamentoAtendimento.Api.Contratos;
 using AgendamentoAtendimento.Domain.Assinaturas;
 using AgendamentoAtendimento.Infrastructure.Persistencia;
 using AgendamentoAtendimento.Infrastructure.Servicos;
-using AgendamentoAtendimento.Infrastructure.Tenancy;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgendamentoAtendimento.Api.Controllers;
@@ -22,16 +22,51 @@ public class AssinaturaController : ControllerBaseApi
     private readonly AppDbContext _db;
     private readonly AssinaturaService _assinaturas;
     private readonly IConfiguration _config;
-    private readonly ContextoAtual _contexto;
+    private readonly ConfiguracaoDoPaddle _paddle;
+    private readonly ComprasNoPaddle _compras;
 
     public AssinaturaController(
-        AppDbContext db, AssinaturaService assinaturas, IConfiguration config, ContextoAtual contexto)
+        AppDbContext db, AssinaturaService assinaturas, IConfiguration config,
+        ConfiguracaoDoPaddle paddle, ComprasNoPaddle compras)
     {
         _db = db;
         _assinaturas = assinaturas;
         _config = config;
-        _contexto = contexto;
+        _paddle = paddle;
+        _compras = compras;
     }
+
+    /// <summary>
+    /// Os planos para quem ainda não tem conta: a página de venda e a de criar conta mostram
+    /// estes preços e estes recursos, já cotados para o número de pessoas pedido.
+    /// </summary>
+    [HttpGet("vitrine")]
+    [AllowAnonymous]
+    [EnableRateLimiting(LimitesDeAcesso.Publico)]
+    [ResponseCache(Duration = 300)]
+    public async Task<ActionResult<VitrineDto>> Vitrine([FromQuery] int pessoas = 1, CancellationToken ct = default)
+    {
+        // O teto só evita uma conta sem sentido: nenhum plano com preço chega perto.
+        pessoas = Math.Clamp(pessoas, 1, 1000);
+        var planos = await PlanosAtivosAsync(ct);
+
+        return Ok(new VitrineDto(
+            "USD", pessoas,
+            CatalogoRecursos.Todos
+                .Select(r => new RecursoDaVitrineDto(r.Chave, r.Nome, r.Grupo, r.Descricao, r.Disponivel)).ToList(),
+            planos.Select(p => new PlanoDaVitrineDto(
+                p.Id, p.Codigo, p.Nome, p.Descricao, p.UsuariosIncluidos, p.LimiteUsuarios,
+                p.Gratuito, p.IsCustom || p.PrecoMensalUsd is null || p.PrecoAnualUsd is null,
+                p.Suporta(pessoas), AVenda(p),
+                PrecificacaoAssinatura.Calcular(p, CicloCobranca.Mensal, pessoas).ParaDto(),
+                PrecificacaoAssinatura.Calcular(p, CicloCobranca.Anual, pessoas).ParaDto(),
+                p.ChavesDeRecurso())).ToList()));
+    }
+
+    private bool AVenda(Plano plano) =>
+        !plano.Gratuito && _paddle.Completa
+        && _paddle.PrecoDoPlano(plano, CicloCobranca.Mensal) is not null
+        && _paddle.PrecoDoPlano(plano, CicloCobranca.Anual) is not null;
 
     [HttpGet("planos")]
     [RequerPermissao("assinatura.ver")]
@@ -112,50 +147,72 @@ public class AssinaturaController : ControllerBaseApi
     }
 
     /// <summary>
-    /// Cria a transação no Paddle com o plano e a quantidade de assentos extras, e devolve
-    /// a URL do checkout. A ativação só acontece quando o webhook chega.
+    /// Abre a compra no Paddle e devolve o endereço onde pagar. O plano só muda quando o
+    /// aviso do Paddle chega: a tela de pagamento diz que pagou, mas quem sabe é ele.
     /// </summary>
     [HttpPost("paddle/checkout")]
     [RequerPermissao("assinatura.alterar")]
     public async Task<ActionResult<PaddleCheckoutDto>> CheckoutPaddle(
-        PaddleCheckoutRequest req, CancellationToken ct)
+        PaddleCheckoutRequest req, CancellationToken ct) =>
+        Ok(await _compras.AbrirAsync(req.PlanoId, req.Ciclo, req.Assentos, ct));
+
+    /// <summary>
+    /// O que a página de pagamento do painel precisa para abrir a tela do Paddle. É anônima
+    /// porque o endereço pago pode ser aberto por quem não está com a sessão aberta.
+    /// </summary>
+    [HttpGet("paddle/pagina")]
+    [AllowAnonymous]
+    [EnableRateLimiting(LimitesDeAcesso.Publico)]
+    public ActionResult<PaginaDePagamentoDto> PaginaDePagamento() =>
+        _paddle is { Completa: true, TokenDoCliente: { } token }
+            ? Ok(new PaginaDePagamentoDto(token, _paddle.Ambiente))
+            : throw new RegraDeNegocioException(
+                "O pagamento pelo Paddle não está configurado nesta instalação.", "PADDLE_NAO_CONFIGURADO");
+
+    /// <summary>Quanto a troca de plano cobra agora, antes de a pessoa confirmar.</summary>
+    [HttpPost("paddle/troca/previa")]
+    [RequerPermissao("assinatura.alterar")]
+    public async Task<ActionResult<PreviaDaTrocaDto>> PreverTroca(TrocaDePlanoRequest req, CancellationToken ct) =>
+        Ok(await _compras.PreverTrocaAsync(req.PlanoId, req.Ciclo, req.Assentos, ct));
+
+    /// <summary>
+    /// Troca plano, ciclo ou número de pessoas de quem já paga pelo Paddle. A diferença é
+    /// cobrada na hora, no cartão da assinatura.
+    /// </summary>
+    [HttpPost("paddle/troca")]
+    [RequerPermissao("assinatura.alterar")]
+    public async Task<ActionResult<AssinaturaDto>> TrocarPlano(TrocaDePlanoRequest req, CancellationToken ct)
     {
-        var plano = NaoNulo(
-            await _db.Planos.FirstOrDefaultAsync(p => p.Id == req.PlanoId, ct),
-            "Plano não encontrado.");
+        await _compras.TrocarAsync(req.PlanoId, req.Ciclo, req.Assentos, ct);
+        return Ok(await RelerAsync(ct));
+    }
 
-        var emUso = await _assinaturas.AssentosEmUsoAsync(ct);
-        var assentos = Math.Max(req.Assentos, emUso);
+    /// <summary>Desfaz o cancelamento marcado para o fim do ciclo.</summary>
+    [HttpPost("paddle/continuar")]
+    [RequerPermissao("assinatura.alterar")]
+    public async Task<ActionResult<AssinaturaDto>> ContinuarAssinando(CancellationToken ct)
+    {
+        await _compras.ContinuarAsync(ct);
+        return Ok(await RelerAsync(ct));
+    }
 
-        if (!plano.Suporta(assentos))
-        {
-            throw new RegraDeNegocioException(
-                $"O plano {plano.Nome} aceita no máximo {plano.LimiteUsuarios} usuários.",
-                "ACIMA_DO_LIMITE");
-        }
+    /// <summary>Os endereços do Paddle para trocar o cartão e cancelar.</summary>
+    [HttpGet("paddle/gerenciar")]
+    [RequerPermissao("assinatura.alterar")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<GerenciarAssinaturaDto>> Gerenciar(CancellationToken ct) =>
+        Ok(await _compras.GerenciarAsync(ct));
 
-        var precoId = req.Ciclo == CicloCobranca.Mensal
-            ? plano.PaddlePriceIdMensal : plano.PaddlePriceIdAnual;
-
-        if (string.IsNullOrWhiteSpace(precoId))
-        {
-            throw new RegraDeNegocioException(
-                $"O plano {plano.Nome} não está publicado no Paddle.", "PLANO_SEM_PADDLE");
-        }
-
-        var detalhe = PrecificacaoAssinatura.Calcular(plano, req.Ciclo, assentos);
-        var apiKey = _config["Paddle:ApiKey"];
-
-        if (string.IsNullOrWhiteSpace(apiKey))
-        {
-            // Sem credencial configurada a Api não inventa um checkout.
-            throw new RegraDeNegocioException(
-                "Integração com o Paddle não está configurada nesta instalação.", "PADDLE_NAO_CONFIGURADO");
-        }
-
-        // A transação é criada pelo backend; o app só abre a URL devolvida.
-        var transacao = await CriarTransacaoPaddleAsync(plano, req, assentos, detalhe, ct);
-        return Ok(transacao);
+    /// <summary>
+    /// Segue no plano gratuito quando a assinatura parou. Responde `EQUIPE_NAO_CABE` se há
+    /// mais gente ativa do que ele aceita.
+    /// </summary>
+    [HttpPost("gratuito")]
+    [RequerPermissao("assinatura.alterar")]
+    public async Task<ActionResult<AssinaturaDto>> FicarNoGratuito(CancellationToken ct)
+    {
+        await _compras.FicarNoGratuitoAsync(ct);
+        return Ok(await RelerAsync(ct));
     }
 
     /// <summary>
@@ -192,6 +249,7 @@ public class AssinaturaController : ControllerBaseApi
         // A compra de assento no Play é a quantidade de ADICIONAIS: o total contratado é
         // o que o plano inclui mais o que foi comprado. É um dos dois caminhos (o outro é
         // o webhook do Paddle) que aumentam assentos.
+        assinatura.UltimoPagamentoEm = DateTimeOffset.UtcNow;
         ResultadoAssinatura resultado;
         if (string.Equals(req.TipoCompra, "ASSENTO", StringComparison.OrdinalIgnoreCase))
         {
@@ -213,116 +271,43 @@ public class AssinaturaController : ControllerBaseApi
                 resultado.Mensagem ?? "Não foi possível aplicar a compra.", resultado.Motivo.ToString());
         }
 
-        var recarregada = await _assinaturas.ObterAtualAsync(ct);
-        var emUso = await _assinaturas.AssentosEmUsoAsync(ct);
-        return Ok(recarregada!.ParaDto(emUso, await PlanosAtivosAsync(ct)));
+        return Ok(await RelerAsync(ct));
     }
 
     /// <summary>
-    /// Webhook do Paddle. É por aqui — e só por aqui, do lado do Paddle — que a compra
-    /// feita no checkout vira plano, ciclo e assentos. A assinatura do cabeçalho
+    /// Webhook do Paddle. É por aqui que a compra feita no checkout vira plano, ciclo e
+    /// assentos, e que atraso, pausa e cancelamento chegam. A assinatura do cabeçalho
     /// `Paddle-Signature` é conferida com `Paddle:WebhookSecret`; sem segredo configurado a
     /// rota recusa tudo. Evento repetido (mesmo `event_id`) responde 200 sem reaplicar.
     /// </summary>
     [HttpPost("paddle/webhook")]
     [AllowAnonymous]
+    // Lido inteiro antes de se saber de quem é. Um aviso tem poucos KB.
+    [RequestSizeLimit(1024 * 1024)]
     public async Task<IActionResult> ReceberWebhookPaddle(CancellationToken ct)
     {
         using var leitor = new StreamReader(Request.Body, Encoding.UTF8);
         var corpo = await leitor.ReadToEndAsync(ct);
 
-        var segredo = _config["Paddle:WebhookSecret"];
         if (!WebhookPaddle.AssinaturaValida(
-                Request.Headers["Paddle-Signature"].FirstOrDefault(), corpo, segredo, DateTimeOffset.UtcNow))
+                Request.Headers["Paddle-Signature"].FirstOrDefault(), corpo, _paddle.SegredoDoWebhook,
+                DateTimeOffset.UtcNow))
         {
             return Unauthorized(new ErroApi("Assinatura do webhook inválida.", "WEBHOOK_INVALIDO"));
         }
 
-        var evento = WebhookPaddle.Ler(corpo);
-        if (evento is null)
+        if (WebhookPaddle.Ler(corpo) is not { } evento)
         {
             return BadRequest(new ErroApi("Evento do Paddle ilegível.", "WEBHOOK_ILEGIVEL"));
         }
 
-        // O webhook não tem usuário nem tenant no token: o tenant vem do `custom_data` que o
-        // próprio backend pôs na transação, ou da assinatura já ligada ao Paddle.
-        var tenantId = evento.TenantId;
-        if (tenantId is null && evento.SubscriptionId is { } sub)
-        {
-            _contexto.IgnorarFiltroDeTenant = true;
-            tenantId = await _db.Assinaturas.AsNoTracking()
-                .Where(a => a.PaddleSubscriptionId == sub).Select(a => (long?)a.TenantId)
-                .FirstOrDefaultAsync(ct);
-            _contexto.IgnorarFiltroDeTenant = false;
-        }
-
-        // Registrar e aplicar valem juntos ou não valem: com o evento gravado antes, uma falha
-        // no meio fazia a reentrega parecer repetida, e a compra paga nunca era aplicada.
-        await using var transacao = await _db.TravarGatewayAsync(evento.EventoId, ct);
-
-        if (!await _assinaturas.RegistrarEventoAsync(
-                GatewayPagamento.Paddle, evento.EventoId, evento.Tipo, corpo, tenantId, ct))
-        {
-            return Ok(); // já recebido: o Paddle só precisa saber que chegou
-        }
-
-        var registro = await _db.EventosGateway
-            .FirstAsync(e => e.Gateway == GatewayPagamento.Paddle && e.EventoExternoId == evento.EventoId, ct);
-
-        if (tenantId is not { } tenant || (!evento.ConfirmaCompra && evento.EncerraCom is null))
-        {
-            // Outros eventos (falha de cobrança, atraso…) ficam gravados, sem processamento
-            // automático por enquanto.
-            await transacao.ConfirmarAsync(ct);
-            return Ok();
-        }
-
-        _contexto.AssumirTenant(tenant);
-        if (evento.EncerraCom is { } situacao)
-        {
-            registro.AssinaturaId = await _assinaturas.EncerrarPeloGatewayAsync(
-                GatewayPagamento.Paddle, evento.SubscriptionId, situacao, ct);
-            registro.Processado = registro.AssinaturaId is not null;
-            registro.ProcessadoEm = DateTimeOffset.UtcNow;
-            await _db.SaveChangesAsync(ct);
-            await transacao.ConfirmarAsync(ct);
-            _assinaturas.Invalidar();
-            return Ok();
-        }
-
-        if (await _assinaturas.CanceladaNoGatewayAsync(GatewayPagamento.Paddle, evento.SubscriptionId, ct))
-        {
-            // No Paddle o cancelamento é definitivo: um "ativa" desta mesma assinatura é um
-            // aviso antigo que chegou atrasado. Contratar de novo vem com outro número.
-            registro.Erro = "A assinatura já estava cancelada quando este evento chegou.";
-            await _db.SaveChangesAsync(ct);
-            await transacao.ConfirmarAsync(ct);
-            return Ok();
-        }
-
-        var (resultado, assinatura) = await _assinaturas.AplicarCompraConfirmadaAsync(
-            GatewayPagamento.Paddle, evento.PlanoId, evento.Ciclo, evento.Assentos, ct);
-
-        if (assinatura is not null)
-        {
-            assinatura.PaddleSubscriptionId = evento.SubscriptionId ?? assinatura.PaddleSubscriptionId;
-            assinatura.PaddleCustomerId = evento.CustomerId ?? assinatura.PaddleCustomerId;
-        }
-
-        registro.AssinaturaId = assinatura?.Id;
-        registro.Processado = resultado.Ok;
-        registro.ProcessadoEm = DateTimeOffset.UtcNow;
-        registro.Erro = resultado.Ok ? null : resultado.Mensagem;
-        await _db.SaveChangesAsync(ct);
-        await transacao.ConfirmarAsync(ct);
-        // De novo, agora que está confirmado: quem leu no meio guardou o retrato antigo.
-        _assinaturas.Invalidar();
-
+        await _compras.ReceberAsync(evento, corpo, ct);
         return Ok();
     }
 
     /// <summary>
-    /// Reduz os assentos contratados (nunca abaixo dos em uso nem dos inclusos no plano).
+    /// Reduz os assentos contratados (nunca abaixo dos em uso nem dos inclusos no plano). Com
+    /// a assinatura no Paddle a redução vale lá também, senão ele seguiria cobrando por todos.
     /// Aumentar responde 402 `ASSENTOS_EXIGEM_PAGAMENTO`: assento a mais é compra, e entra
     /// pelo checkout do Paddle ou pelo Google Play.
     /// </summary>
@@ -331,6 +316,17 @@ public class AssinaturaController : ControllerBaseApi
     public async Task<ActionResult<AssinaturaDto>> AlterarAssentos(
         AlterarAssentosRequest req, CancellationToken ct)
     {
+        var atual = await _assinaturas.ObterAtualAsync(ct);
+        if (atual is { CobradaPeloPaddle: true, Plano: { } plano } && req.Assentos < atual.AssentosContratados)
+        {
+            var piso = Math.Max(await _assinaturas.AssentosEmUsoAsync(ct), plano.UsuariosIncluidos);
+            if (Math.Max(req.Assentos, piso) < atual.AssentosContratados)
+            {
+                await _compras.TrocarAsync(plano.Id, atual.Ciclo, Math.Max(req.Assentos, piso), ct);
+            }
+            return Ok(await RelerAsync(ct));
+        }
+
         var (resultado, assinatura) = await _assinaturas.AlterarAssentosAsync(req.Assentos, ct);
         if (resultado.Motivo == MotivoRecusa.AssentosExigemPagamento)
         {
@@ -353,29 +349,12 @@ public class AssinaturaController : ControllerBaseApi
     private Task<List<Plano>> PlanosAtivosAsync(CancellationToken ct) =>
         _db.Planos.AsNoTracking().Where(p => p.Ativo).OrderBy(p => p.Ordem).ToListAsync(ct);
 
-    /// <summary>
-    /// Chamada real ao Paddle. Fica isolada para que o resto do fluxo seja testável sem
-    /// rede; a configuração vive em `Paddle:*`.
-    /// </summary>
-    /// <remarks>
-    /// Quem implementar: a transação TEM de levar o `custom_data` de
-    /// <see cref="WebhookPaddle.DadosDaCompra"/> (tenant, plano, ciclo e o total de
-    /// assentos). É dele que o webhook tira o que aplicar — sem ele, a compra é paga e os
-    /// assentos não sobem.
-    /// </remarks>
-    private Task<PaddleCheckoutDto> CriarTransacaoPaddleAsync(
-        Plano plano, PaddleCheckoutRequest req, int assentos, DetalhePreco detalhe, CancellationToken ct)
+    /// <summary>A assinatura como ficou, lida de novo: quem a mudou foi outro serviço.</summary>
+    private async Task<AssinaturaDto> RelerAsync(CancellationToken ct)
     {
-        _ = WebhookPaddle.DadosDaCompra(TenantId, plano.Id, req.Ciclo, assentos);
-        _ = plano;
-        _ = assentos;
-        _ = detalhe;
-        _ = ct;
-
-        throw new RegraDeNegocioException(
-            "A criação da transação no Paddle ainda não está implementada nesta instalação. " +
-            "Configure Paddle:ApiKey e implemente CriarTransacaoPaddleAsync.",
-            "PADDLE_NAO_IMPLEMENTADO");
+        _db.ChangeTracker.Clear();
+        var assinatura = NaoNulo(await _assinaturas.ObterAtualAsync(ct), "Assinatura não encontrada.");
+        return assinatura.ParaDto(await _assinaturas.AssentosEmUsoAsync(ct), await PlanosAtivosAsync(ct));
     }
 
     private Task<bool> ValidarCompraPlayAsync(PlayPurchaseRequest req, CancellationToken ct)

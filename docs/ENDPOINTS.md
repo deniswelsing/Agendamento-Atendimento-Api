@@ -61,6 +61,7 @@ ou os perfis mudam pela Api.
 ## Autenticação
 
 ```
+POST /api/auth/cadastro          { empresa, nome, email, senha, fusoHorario?, produto? } -> LoginResponse
 POST /api/auth/login             { login, senha, tenantSlug?, produto? }  -> LoginResponse
 POST /api/auth/refresh           { refreshToken, produto? }               -> LoginResponse
 POST /api/auth/sessao-irma       { refreshToken, produto? }               -> LoginResponse
@@ -71,6 +72,23 @@ POST /api/auth/logout
 
 `LoginResponse.usuario` já traz `permissoes` e `telasVisiveis` — é o que o app usa para
 montar a navegação.
+
+### Abrir a conta de uma empresa
+
+`POST /api/auth/cadastro` cria a empresa e já entra: a resposta é a do login. A conta nasce
+no plano de entrada (o ativo de menor ordem), com quem abriu como administradora e única
+pessoa. Um plano pago se assina depois, de dentro.
+
+- O endereço (`slug`) sai do nome: "Studio Ana" vira `studio-ana`, e a segunda, `studio-ana-2`.
+- `fusoHorario` é o do aparelho, no nome da IANA. Sem ele, ou com um que não diz um lugar
+  (`UTC`, `Etc/…`), vale `America/Sao_Paulo`.
+- Falta de dado responde **400**: `NOME_OBRIGATORIO`, `EMAIL_INVALIDO`, `SENHA_FRACA`,
+  `CAMPO_LONGO`.
+- O mesmo e-mail pode ter mais de uma empresa. Só quando a senha também é a mesma a resposta é
+  **409** `JA_TEM_CONTA`: quem não sabe a senha não fica sabendo que a conta existe. Com cinco
+  contas, o e-mail não abre mais nenhuma (**400** `CONTAS_DEMAIS`).
+- `Limites:CadastrosPorHora` (20) por origem, e cada pedido conta também como tentativa de
+  entrar naquele e-mail.
 
 ### Sessão do app irmão (Android ↔ PetShop.Route)
 
@@ -178,14 +196,16 @@ planos.
 | `DELETE /api/time/membros/{id}` | `time.remover` |
 | `GET /api/perfis` | `perfis.ver` |
 | `POST/PUT/DELETE /api/perfis` | `perfis.criar` / `.editar` / `.excluir` |
-| `GET /api/assinatura/**` | `assinatura.ver` |
-| `PUT /api/assinatura/assentos`, checkouts | `assinatura.alterar` |
+| `GET /api/assinatura/{planos,atual}`, `POST .../cotacao` | `assinatura.ver` |
+| `PUT /api/assinatura/assentos`, `POST .../gratuito`, compra, troca e `GET .../paddle/gerenciar` | `assinatura.alterar` |
 
 `GET /api/perfis/catalogo`, `GET /api/bootstrap` e `GET /api/assinatura/recursos` exigem
 só estar autenticado. `GET/POST/DELETE /api/publico/{slug}/**` é a família de rotas que
 responde **sem token** — quem a protege é o slug, o plano do tenant e as regras da
-página, não a autenticação. Também são anônimas as de entrar (`/api/auth/login`,
-`/refresh`, `/sessao-irma`, `/convite/**`) e o webhook do Paddle
+página, não a autenticação. Também são anônimas as de entrar e abrir conta
+(`/api/auth/cadastro`, `/login`, `/refresh`, `/sessao-irma`, `/convite/**`), os planos da
+página de venda (`GET /api/assinatura/vitrine`), o token da página de pagamento
+(`GET /api/assinatura/paddle/pagina`) e o webhook do Paddle
 (`POST /api/assinatura/paddle/webhook`), protegido pela assinatura HMAC.
 
 ### Recursos exigidos por rota
@@ -662,12 +682,19 @@ encontrada".
 ## Assinatura
 
 ```
+GET  /api/assinatura/vitrine?pessoas=5                        (anônimo)
 GET  /api/assinatura/planos
 GET  /api/assinatura/recursos
 GET  /api/assinatura/atual
 POST /api/assinatura/cotacao        { planoId, ciclo, assentos }
 PUT  /api/assinatura/assentos       { assentos }              -> só REDUZ
-POST /api/assinatura/paddle/checkout      { planoId, ciclo, assentos, returnUrl }
+POST /api/assinatura/gratuito                                 -> segue no plano gratuito
+GET  /api/assinatura/paddle/pagina                            (anônimo) -> { token, ambiente }
+POST /api/assinatura/paddle/checkout      { planoId, ciclo, assentos, returnUrl } -> { checkoutUrl, transactionId }
+POST /api/assinatura/paddle/troca/previa  { planoId, ciclo, assentos }  -> { cotacao, moeda, cobrarAgora, credito, proximaCobranca }
+POST /api/assinatura/paddle/troca         { planoId, ciclo, assentos }  -> AssinaturaDto
+POST /api/assinatura/paddle/continuar                         desfaz o cancelamento marcado -> AssinaturaDto
+GET  /api/assinatura/paddle/gerenciar                         -> { trocarCartaoUrl, cancelarUrl }
 POST /api/assinatura/paddle/webhook       (Paddle → Api, anônimo, assinado)
 POST /api/assinatura/google-play/confirmar
 ```
@@ -679,30 +706,77 @@ POST /api/assinatura/google-play/confirmar
 qualquer um com `assinatura.alterar` subia os assentos até o teto do plano sem pagar.
 Reduzir nunca fica abaixo dos assentos em uso nem dos inclusos no plano: pedir menos
 reduz até esse piso (o mesmo "ajusta ao mínimo" que a rota sempre fez), e o corpo da
-resposta traz o número que ficou.
+resposta traz o número que ficou. Com a assinatura no Paddle, a redução muda também o que ele
+cobra.
 
 Assento só aumenta pelos caminhos de pagamento:
 
-- **Paddle**: `POST /api/assinatura/paddle/checkout` já leva `assentos` (o total
-  desejado). A transação criada leva no `custom_data` `tenant_id`, `plano_id`, `ciclo` e
-  `assentos`, e é o webhook que aplica. O webhook confere `Paddle-Signature`
-  (`ts=...;h1=...`, HMAC-SHA256 de `"{ts}:{corpo}"` com `Paddle:WebhookSecret`, até 5 min
-  de diferença — sem segredo configurado, recusa tudo com **401** `WEBHOOK_INVALIDO`), é
-  idempotente pelo `event_id` e aplica plano, ciclo, assentos e status `Ativa` em
-  `transaction.completed`/`transaction.paid` e em `subscription.created|activated|updated`
-  com status `active`. `subscription.canceled` cancela e `subscription.paused` suspende,
-  quando é a assinatura em uso; depois de cancelada, um evento atrasado da mesma assinatura
-  não a reativa. O evento e o efeito dele são gravados juntos: se algo falhar, a reentrega
-  aplica. Os outros eventos ficam gravados em `eventos_gateway`, sem processamento
-  automático por enquanto.
+- **Paddle**: a compra e a troca de plano, descritas abaixo.
 - **Google Play**: `POST /api/assinatura/google-play/confirmar` com `tipoCompra: "ASSENTO"`
   contrata os inclusos do plano mais a `quantidade` comprada.
 
 Nos dois, passar do limite do plano é recusado sem gravar nada — e a cotação
 (`POST /api/assinatura/cotacao`) recusa do mesmo jeito (`ACIMA_DO_LIMITE`), em vez de mostrar
-um preço que o checkout depois não aceita. A criação da transação no
-Paddle e a validação no Google Play continuam por implementar nesta instalação
-(`PADDLE_NAO_IMPLEMENTADO`, `PLAY_NAO_IMPLEMENTADO`).
+um preço que o checkout depois não aceita. A validação no Google Play continua por
+implementar nesta instalação (`PLAY_NAO_IMPLEMENTADO`).
+
+### Comprar e trocar pelo Paddle
+
+**Comprar.** `checkout` cria a transação e devolve o endereço onde pagar, que é a página
+`/pagamento` do painel. Vão o preço do plano e, se houver, o da pessoa adicional com a
+quantidade. Nada muda na conta até o aviso do Paddle chegar. Recusas (**400**):
+
+| `code` | Quando |
+|---|---|
+| `PADDLE_NAO_CONFIGURADO` | falta a chave, o token ou o segredo do webhook |
+| `PLANO_SEM_PADDLE`, `PESSOA_SEM_PADDLE` | o preço não está publicado (os ids de exemplo do seed contam como não publicados) |
+| `ACIMA_DO_LIMITE` | mais pessoas do que o plano aceita |
+| `JA_ASSINA` | já há uma assinatura cobrando: outra compra cobraria em dobro. Use a troca |
+| `PAGAMENTO_ATRASADO` | a cobrança atual foi recusada: o caminho é trocar o cartão |
+| `PRECO_DIVERGENTE` | o preço no Paddle não é o da tabela de planos |
+| `PADDLE_RECUSOU`, `PADDLE_FORA_DO_AR` | o Paddle não aceitou, ou não respondeu |
+
+**Trocar.** Com `cobradaPeloPaddle: true` em `atual`, mudar plano, ciclo ou número de pessoas é
+`paddle/troca`: a diferença é cobrada na hora, e pagamento recusado (`PAGAMENTO_RECUSADO`) não
+muda nada. `troca/previa` diz antes quanto será cobrado ou creditado. Além das recusas acima:
+`SEM_ASSINATURA_PAGA`, `ABAIXO_DO_EM_USO`, `NADA_MUDOU`, `ASSINATURA_OCUPADA` e
+`CANCELAMENTO_MARCADO`, que se resolve com `paddle/continuar`. Cancelar e trocar o cartão são
+páginas do Paddle, em `paddle/gerenciar`: valem por pouco tempo, então peça na hora de abrir.
+
+**O aviso (webhook).** Confere `Paddle-Signature` (`ts=...;h1=...`, HMAC-SHA256 de
+`"{ts}:{corpo}"` com `Paddle:WebhookSecret`, até 5 min de diferença — sem segredo configurado,
+recusa tudo com **401** `WEBHOOK_INVALIDO`) e é idempotente pelo `event_id`. O evento e o
+efeito dele são gravados juntos: se algo falhar, a reentrega aplica. Todos ficam em
+`eventos_gateway`, com o motivo em `erro` quando não foram aplicados.
+
+- `subscription.*` diz como a assinatura está. `active` e `trialing` liberam; `past_due` dá 7
+  dias de uso (`fimPeriodoDeGraca`) enquanto o Paddle tenta cobrar de novo; `paused` suspende;
+  `canceled` cancela, e depois disso nenhum aviso dela a reativa.
+- `transaction.completed` só anota quanto e quando foi a última cobrança.
+- **De quem é a compra**: o checkout registra em `eventos_gateway` a transação que abriu
+  (`compra.aberta`), e `subscription.created` traz o número dela. Uma compra que não está ali
+  não vale para ninguém: o token que abre o checkout é público, e qualquer um pode montar uma
+  no próprio navegador. O `tenant_id` em `custom_data` só serve a quem olha o painel do Paddle.
+- **O que foi comprado** sai dos itens pagos, pelos ids de preço. Um id que não está mais na
+  tabela (o preço mudou depois da compra) mantém o plano e as vagas de quem já assina.
+- Os avisos chegam fora de ordem: o que tem `updated_at` mais velho que o estado gravado é
+  ignorado, e uma assinatura que nasce é consultada no Paddle antes de valer.
+- Duas compras quase juntas: fica a mais nova, e a outra é cancelada no Paddle. Se ele não
+  aceitar, a rota responde erro, e a próxima entrega do aviso tenta de novo. Se as duas foram
+  pagas, a devolução é feita à mão, no painel dele: o log avisa.
+
+**Parou.** Cancelada, suspensa ou com o prazo do atraso vencido, a Api responde **402**
+`ASSINATURA_INATIVA` em tudo, menos em `/api/assinatura/**`. De lá a empresa assina de novo ou,
+se a equipe couber, segue no plano gratuito com `POST /api/assinatura/gratuito`
+(`EQUIPE_NAO_CABE`, `ASSINATURA_VALENDO`, `SEM_PLANO_GRATUITO`).
+
+### A vitrine
+
+`GET /api/assinatura/vitrine?pessoas=` devolve os planos para quem não tem conta, com a cotação
+mensal e a anual já feitas para aquele número de pessoas (1 a 1000). `cabe` diz se o plano as
+aceita; `aVenda`, se dá para pagar por ele agora. Os recursos vêm uma vez só em `recursos` (com
+`disponivel: false` para o que ainda não existe), e cada plano lista as chaves dos seus.
+Responde com cache de 5 minutos.
 
 Preços em **USD**. A cotação é a fonte da verdade:
 

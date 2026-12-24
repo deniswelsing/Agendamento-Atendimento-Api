@@ -38,12 +38,26 @@ public class Assinatura : Entidade
     // Identificadores do gateway
     public string? PaddleSubscriptionId { get; set; }
     public string? PaddleCustomerId { get; set; }
+
+    /// <summary>
+    /// De quando é, no gateway, o estado gravado aqui. Os avisos podem chegar fora de ordem:
+    /// um mais velho que isto não desfaz o que um mais novo já mudou.
+    /// </summary>
+    public DateTimeOffset? EstadoDoGatewayEm { get; set; }
     public string? PlayPurchaseTokenPlano { get; set; }
     public string? PlayPurchaseTokenAssentos { get; set; }
 
     public string? GerenciamentoUrl { get; set; }
 
     public ICollection<AssinaturaProduto> Produtos { get; set; } = new List<AssinaturaProduto>();
+
+    /// <summary>
+    /// Há uma assinatura no Paddle que cobra esta empresa? É o que decide entre comprar e
+    /// trocar: abrir uma compra nova com uma dessas em pé cobraria duas vezes.
+    /// </summary>
+    public bool CobradaPeloPaddle =>
+        Gateway == GatewayPagamento.Paddle && PaddleSubscriptionId is not null
+        && Status is StatusAssinatura.Ativa or StatusAssinatura.EmPeriodoDeGraca;
 
     /// <summary>Libera o uso do app, considerando o período de graça.</summary>
     public bool LiberaAcesso => Libera(Status, FimPeriodoDeGraca, DateTimeOffset.UtcNow);
@@ -106,4 +120,11 @@ public class EventoGateway : Entidade
     public bool Processado { get; set; }
     public DateTimeOffset? ProcessadoEm { get; set; }
     public string? Erro { get; set; }
+
+    /// <summary>
+    /// A assinatura que este aviso deixou sobrando no gateway, até o cancelamento dela ser
+    /// aceito. Fica gravada para a próxima entrega do aviso tentar de novo: esquecida, a
+    /// empresa pagaria duas.
+    /// </summary>
+    public string? AssinaturaSobrando { get; set; }
 }

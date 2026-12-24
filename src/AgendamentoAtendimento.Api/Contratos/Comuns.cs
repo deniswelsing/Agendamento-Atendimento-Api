@@ -11,6 +11,14 @@ namespace AgendamentoAtendimento.Api.Contratos;
 // ------------------------------------------------------------------ autenticação
 public sealed record LoginRequest(string Login, string Senha, string? TenantSlug, string? Produto);
 
+/// <summary>
+/// Abrir a conta de uma empresa. `FusoHorario` é o do aparelho de quem abre, no nome da IANA
+/// (`America/Sao_Paulo`): é ele que diz que dia é hoje na agenda.
+/// </summary>
+public sealed record CadastroRequest(
+    string Empresa, string Nome, string Email, string Senha,
+    string? FusoHorario = null, string? Produto = null);
+
 public sealed record RefreshRequest(string RefreshToken, string? Produto);
 
 public sealed record UsuarioDto(
@@ -538,7 +546,25 @@ public sealed record AssinaturaDto(
     StatusAssinatura Status, int AssentosContratados, int AssentosEmUso, int AssentosDisponiveis,
     DateTimeOffset? InicioCicloAtual, DateTimeOffset? FimCicloAtual, DateTimeOffset? ProximaCobranca,
     decimal? ValorUltimaCobrancaUsd, bool CancelamentoAgendado, IReadOnlyList<string> Produtos,
-    string? GerenciamentoUrl, bool LiberaAcesso);
+    string? GerenciamentoUrl, bool LiberaAcesso, bool CobradaPeloPaddle, DateTimeOffset? FimPeriodoDeGraca);
+
+/// <summary>
+/// Os planos para quem ainda não tem conta. `Pessoas` é para quantas as cotações foram
+/// feitas. Os recursos vêm uma vez só, e cada plano diz as chaves dos seus.
+/// </summary>
+public sealed record VitrineDto(
+    string Moeda, int Pessoas, IReadOnlyList<RecursoDaVitrineDto> Recursos,
+    IReadOnlyList<PlanoDaVitrineDto> Planos);
+
+public sealed record RecursoDaVitrineDto(
+    string Chave, string Nome, string Grupo, string? Descricao, bool Disponivel);
+
+/// <param name="Cabe">O plano aceita esse número de pessoas?</param>
+/// <param name="AVenda">Dá para pagar por ele agora? O gratuito não se compra.</param>
+public sealed record PlanoDaVitrineDto(
+    long PlanoId, string Codigo, string Nome, string? Descricao, int UsuariosIncluidos, int? LimiteUsuarios,
+    bool Gratuito, bool SobConsulta, bool Cabe, bool AVenda, CotacaoDto Mensal, CotacaoDto Anual,
+    IReadOnlyList<string> Recursos);
 
 public sealed record CotacaoRequest(long PlanoId, CicloCobranca Ciclo, int Assentos);
 
@@ -551,6 +577,21 @@ public sealed record CotacaoDto(
 public sealed record PaddleCheckoutRequest(long PlanoId, CicloCobranca Ciclo, int Assentos, string ReturnUrl);
 
 public sealed record PaddleCheckoutDto(string CheckoutUrl, string? TransactionId);
+
+/// <summary>O que a página de pagamento precisa para abrir a tela do Paddle. É tudo público.</summary>
+public sealed record PaginaDePagamentoDto(string Token, string Ambiente);
+
+public sealed record TrocaDePlanoRequest(long PlanoId, CicloCobranca Ciclo, int Assentos);
+
+/// <summary>
+/// O que a troca cobra agora e o que passa a cobrar por ciclo. `CobrarAgora` e `Credito`
+/// estão em `Moeda`, a da assinatura no Paddle, que pode não ser o dólar da cotação.
+/// </summary>
+public sealed record PreviaDaTrocaDto(
+    CotacaoDto Cotacao, string Moeda, decimal CobrarAgora, decimal Credito, DateTimeOffset? ProximaCobranca);
+
+/// <summary>Páginas do Paddle, para abrir na hora: valem por pouco tempo.</summary>
+public sealed record GerenciarAssinaturaDto(string? TrocarCartaoUrl, string? CancelarUrl);
 
 public sealed record PlayPurchaseRequest(
     string PurchaseToken, string ProductId, string? BasePlanId, long? PlanoId,

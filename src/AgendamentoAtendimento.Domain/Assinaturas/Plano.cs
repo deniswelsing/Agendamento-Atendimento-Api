@@ -68,6 +68,11 @@ public class Plano : Entidade
 
     public bool Suporta(int assentos) => LimiteUsuarios is null || assentos <= LimiteUsuarios;
 
+    /// <summary>
+    /// Publicado a zero nos dois ciclos. Sem preço (nulo) não é de graça: é sob consulta.
+    /// </summary>
+    public bool Gratuito => !IsCustom && PrecoMensalUsd == 0m && PrecoAnualUsd == 0m;
+
     /// <summary>Chaves de recurso deste plano, já normalizadas.</summary>
     public IReadOnlyList<string> ChavesDeRecurso()
     {

@@ -97,6 +97,12 @@ public class TratamentoDeErroMiddleware
         {
             await EscreverAsync(http, HttpStatusCode.NotFound, new ErroApi(ex.Message, "NAO_ENCONTRADO"));
         }
+        catch (BadHttpRequestException ex)
+        {
+            // Corpo acima do limite da rota (413) ou cortado no meio (400): o erro é do pedido.
+            await EscreverAsync(http, (HttpStatusCode)ex.StatusCode,
+                new ErroApi("Não foi possível ler o pedido.", "PEDIDO_ILEGIVEL"));
+        }
         catch (Exception ex)
         {
             _log.LogError(ex, "Falha não tratada em {Caminho}", http.Request.Path);

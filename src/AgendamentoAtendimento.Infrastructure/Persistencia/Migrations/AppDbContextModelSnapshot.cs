@@ -1046,6 +1046,10 @@ namespace AgendamentoAtendimento.Infrastructure.Persistencia.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("criado_por_id");
 
+                    b.Property<DateTimeOffset?>("EstadoDoGatewayEm")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("estado_do_gateway_em");
+
                     b.Property<DateTimeOffset?>("FimCicloAtual")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("fim_ciclo_atual");
@@ -1193,6 +1197,11 @@ namespace AgendamentoAtendimento.Infrastructure.Persistencia.Migrations
                     b.Property<long?>("AssinaturaId")
                         .HasColumnType("bigint")
                         .HasColumnName("assinatura_id");
+
+                    b.Property<string>("AssinaturaSobrando")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("assinatura_sobrando");
 
                     b.Property<DateTimeOffset?>("AtualizadoEm")
                         .HasColumnType("timestamp with time zone")

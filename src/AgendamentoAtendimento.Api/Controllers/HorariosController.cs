@@ -4,6 +4,8 @@ using AgendamentoAtendimento.Api.Contratos;
 using AgendamentoAtendimento.Domain.Assinaturas;
 using AgendamentoAtendimento.Domain.Agenda;
 using AgendamentoAtendimento.Infrastructure.Persistencia;
+using AgendamentoAtendimento.Infrastructure.Persistencia.Seed;
+using AgendamentoAtendimento.Infrastructure.Servicos;
 using AgendamentoAtendimento.Infrastructure.Tenancy;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -19,11 +21,13 @@ public class HorariosController : ControllerBaseApi
 {
     private readonly AppDbContext _db;
     private readonly RelogioDoTenant _relogio;
+    private readonly AssinaturaService _assinaturas;
 
-    public HorariosController(AppDbContext db, RelogioDoTenant relogio)
+    public HorariosController(AppDbContext db, RelogioDoTenant relogio, AssinaturaService assinaturas)
     {
         _db = db;
         _relogio = relogio;
+        _assinaturas = assinaturas;
     }
 
     // ------------------------------------------------------------- modo de ocupação
@@ -454,12 +458,14 @@ public class HorariosController : ControllerBaseApi
         }
 
         var atuais = await _db.HorariosFuncionamento.ToListAsync(ct);
+        var antes = atuais.ToDictionary(h => h.DiaDaSemana, Expediente.De);
         foreach (var pedido in req)
         {
             var horario = atuais.FirstOrDefault(h => h.DiaDaSemana == pedido.DiaDaSemana);
             if (horario is null)
             {
                 horario = new HorarioFuncionamento { DiaDaSemana = pedido.DiaDaSemana };
+                atuais.Add(horario);
                 _db.HorariosFuncionamento.Add(horario);
             }
 
@@ -473,8 +479,63 @@ public class HorariosController : ControllerBaseApi
                 ? pedido.IntervaloSlotMinutos : 30;
         }
 
+        if (!(await _assinaturas.VerificarRecursoAsync(CatalogoRecursos.JornadaPorPessoa, ct)).Ok)
+        {
+            await AcompanharNasJornadasAsync(antes, atuais, ct);
+        }
+
         await _db.SaveChangesAsync(ct);
         return await Funcionamento(ct);
+    }
+
+    /// <summary>
+    /// Sem a jornada por pessoa no plano, quem atende trabalha no horário da empresa. A agenda
+    /// só oferece hora em que alguém trabalha: abrir o sábado aqui e deixar a jornada como
+    /// estava abriria um dia sem horário nenhum, e sem tela onde consertar.
+    ///
+    /// Só muda o dia que mudou, e só de quem seguia a empresa nele: folga, turno ou hora
+    /// própria vieram de um plano maior, e valem de novo quando a empresa voltar a ele.
+    /// </summary>
+    private async Task AcompanharNasJornadasAsync(
+        Dictionary<DayOfWeek, Expediente?> antes, IReadOnlyList<HorarioFuncionamento> semana, CancellationToken ct)
+    {
+        var mudaram = semana
+            .Select(dia => (Dia: dia.DiaDaSemana, Era: antes.GetValueOrDefault(dia.DiaDaSemana), Agora: Expediente.De(dia)))
+            .Where(m => m.Era != m.Agora)
+            .ToList();
+        if (mudaram.Count == 0)
+        {
+            return;
+        }
+
+        var atendentes = await _db.Usuarios.Where(u => u.Ativo && u.Atendente).Select(u => u.Id).ToListAsync(ct);
+        var jornadas = await _db.HorariosStaff.Where(j => atendentes.Contains(j.UsuarioId)).ToListAsync(ct);
+        foreach (var usuarioId in atendentes)
+        {
+            foreach (var (dia, era, agora) in mudaram)
+            {
+                var jornada = jornadas.FirstOrDefault(j => j.UsuarioId == usuarioId && j.DiaDaSemana == dia);
+                var seguia = era?.EhODe(jornada) ?? jornada is null or { Trabalha: false };
+                if (!seguia)
+                {
+                    continue;
+                }
+
+                if (agora is null)
+                {
+                    _db.HorariosStaff.Remove(jornada!);
+                    continue;
+                }
+
+                if (jornada is null)
+                {
+                    jornada = new HorarioStaff { UsuarioId = usuarioId, DiaDaSemana = dia };
+                    _db.HorariosStaff.Add(jornada);
+                }
+
+                agora.AplicarEm(jornada);
+            }
+        }
     }
 
     // --------------------------------------------------------------- exceções da empresa

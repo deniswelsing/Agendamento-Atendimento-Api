@@ -24,15 +24,6 @@ public static class DadosIniciais
 
     public const string EmailAdminDemo = "denis@routeservicos.com";
 
-    /// <summary>Aplica as permissões já normalizadas pelo catálogo.</summary>
-    private static void AtribuirPermissoes(Perfil perfil, IEnumerable<string> permissoes)
-    {
-        foreach (var permissao in Permissoes.ComTelasImplicadas(Permissoes.Sanitizar(permissoes)))
-        {
-            perfil.Permissoes.Add(new PerfilPermissao { Permissao = permissao });
-        }
-    }
-
     /// <summary>Planos espelhando a tabela `Planos` do PetShop.Route. Preços em USD.</summary>
     public static async Task GarantirPlanosAsync(AppDbContext db, CancellationToken ct = default)
     {
@@ -115,53 +106,13 @@ public static class DadosIniciais
             contexto.AssumirTenant(tenant.Id, tenant.Slug);
             contexto.IgnorarFiltroDeTenant = false;
 
-            var admin = new Perfil
-            {
-                Nome = "Administrador", DeSistema = true, Administrador = true,
-                Descricao = "Acesso total ao tenant",
-            };
-            admin.Permissoes.Add(new PerfilPermissao { Permissao = Permissoes.Coringa });
-
-            // A recepção: vê a agenda do time inteiro e fecha a venda do atendimento. O
-            // `agenda.ver-todos` precisa estar aqui porque a migração que o criou só
-            // alcança quem já existia — sem ele, um tenant novo nasceria com a agenda
-            // estreita e um antigo com a agenda larga, sob o mesmo nome de perfil.
-            var atendimento = new Perfil
-            {
-                Nome = "Atendimento", DeSistema = true,
-                Descricao = "Agenda do time, clientes e fechamento da venda",
-            };
-            AtribuirPermissoes(atendimento, new[]
-            {
-                "dashboard.ver",
-                "agenda.ver", "agenda.ver-todos", "agenda.criar", "agenda.editar", "agenda.concluir",
-                "clientes.ver", "clientes.criar", "clientes.editar",
-                "catalogo.ver",
-                "vendas.ver", "vendas.criar", "vendas.editar", "vendas.finalizar",
-                "horarios.ver",
-            });
-
-            // Quem atende e só isso: a própria agenda, e mover o atendimento de
-            // "agendado" a "concluído". Sem `agenda.ver-todos` não vê o que não presta,
-            // e sem `vendas.finalizar` a venda fica aberta para outra pessoa fechar.
-            var soOSeu = new Perfil
-            {
-                Nome = "Atendimento (só o seu)", DeSistema = true,
-                Descricao = "Vê só o que atende; inicia e conclui, sem fechar venda",
-            };
-            AtribuirPermissoes(soOSeu, new[] { "agenda.ver", "agenda.concluir" });
-
-            var financeiro = new Perfil { Nome = "Financeiro", DeSistema = true, Descricao = "Vendas e recebimentos" };
-            AtribuirPermissoes(financeiro, new[]
-            {
-                "dashboard.ver",
-                "clientes.ver", "catalogo.ver",
-                "vendas.ver", "vendas.criar", "vendas.editar", "vendas.finalizar", "vendas.cancelar",
-                "financeiro.ver", "financeiro.receber", "financeiro.estornar", "financeiro.formas",
-            });
-
-            db.Perfis.AddRange(admin, atendimento, soOSeu, financeiro);
+            var perfis = EmpresaPadrao.Perfis();
+            db.Perfis.AddRange(perfis);
             await db.SaveChangesAsync(ct);
+
+            var admin = perfis.First(p => p.Administrador);
+            var atendimento = perfis.First(p => p.Nome == "Atendimento");
+            var financeiro = perfis.First(p => p.Nome == "Financeiro");
 
             var usuarios = new List<Usuario>
             {
@@ -174,21 +125,7 @@ public static class DadosIniciais
             db.Usuarios.AddRange(usuarios);
             await db.SaveChangesAsync(ct);
 
-            // Funcionamento: segunda a sexta 08-18 com pausa, sábado 09-13, domingo fechado.
-            for (var dia = DayOfWeek.Sunday; dia <= DayOfWeek.Saturday; dia++)
-            {
-                var util = dia is >= DayOfWeek.Monday and <= DayOfWeek.Friday;
-                db.HorariosFuncionamento.Add(new HorarioFuncionamento
-                {
-                    DiaDaSemana = dia,
-                    Aberto = dia != DayOfWeek.Sunday,
-                    Abertura = dia == DayOfWeek.Sunday ? null : new TimeOnly(util ? 8 : 9, 0),
-                    Fechamento = dia == DayOfWeek.Sunday ? null : new TimeOnly(util ? 18 : 13, 0),
-                    PausaInicio = util ? new TimeOnly(12, 0) : null,
-                    PausaFim = util ? new TimeOnly(13, 0) : null,
-                    IntervaloSlotMinutos = 30,
-                });
-            }
+            db.HorariosFuncionamento.AddRange(EmpresaPadrao.Funcionamento());
 
             foreach (var atendente in usuarios.Where(u => u.Atendente))
             {

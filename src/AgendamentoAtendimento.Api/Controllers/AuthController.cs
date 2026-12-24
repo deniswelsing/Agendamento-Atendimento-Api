@@ -6,6 +6,7 @@ using AgendamentoAtendimento.Domain.MultiTenancy;
 using AgendamentoAtendimento.Domain.Usuarios;
 using AgendamentoAtendimento.Infrastructure.Persistencia;
 using AgendamentoAtendimento.Infrastructure.Seguranca;
+using AgendamentoAtendimento.Infrastructure.Servicos;
 using AgendamentoAtendimento.Infrastructure.Tenancy;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -67,12 +68,7 @@ public class AuthController : ControllerBase
             return StatusCode(StatusCodes.Status429TooManyRequests, LimitesDeAcesso.MuitosPedidos);
         }
 
-        _contexto.IgnorarFiltroDeTenant = true;
-        var consulta = _db.Usuarios
-            .Include(u => u.Perfil!).ThenInclude(p => p.Permissoes)
-            .Where(u => u.Email.ToLower() == email && u.Ativo && !u.Excluido)
-            // Empresa desativada não entra — e o mesmo e-mail numa outra, ativa, entra.
-            .Where(u => !_db.Tenants.Any(t => t.Id == u.TenantId && !t.Ativo));
+        var consulta = ContasDe(email);
 
         if (!string.IsNullOrWhiteSpace(req.TenantSlug))
         {
@@ -114,6 +110,81 @@ public class AuthController : ControllerBase
 
         var refresh = await EmitirRefreshAsync(usuario, produto, ct);
         return Ok(MontarResposta(usuario, tenant, produto, refresh));
+    }
+
+    /// <summary>
+    /// Abre a conta de uma empresa e já entra: a resposta é a do login. A conta nasce no plano
+    /// de entrada; um plano pago se assina depois, de dentro dela.
+    /// </summary>
+    [HttpPost("cadastro")]
+    [EnableRateLimiting(LimitesDeAcesso.Cadastrar)]
+    public async Task<ActionResult<LoginResponse>> Cadastro(
+        CadastroRequest req, [FromServices] CadastroDeEmpresaService cadastro, CancellationToken ct)
+    {
+        var empresa = req.Empresa?.Trim() ?? string.Empty;
+        var nome = req.Nome?.Trim() ?? string.Empty;
+        if (empresa.Length == 0 || nome.Length == 0)
+        {
+            throw new RegraDeNegocioException("Informe o nome da empresa e o seu.", "NOME_OBRIGATORIO");
+        }
+
+        Validacoes.Cabe(empresa, 200, "O nome da empresa");
+        Validacoes.Cabe(nome, 150, "O seu nome");
+        Validacoes.Cabe(req.Email, 200, "O e-mail");
+        Validacoes.Cabe(req.Senha, 200, "A senha");
+        if (!Validacoes.EmailValido(req.Email))
+        {
+            throw new RegraDeNegocioException("Informe um e-mail válido.", "EMAIL_INVALIDO");
+        }
+
+        if (string.IsNullOrWhiteSpace(req.Senha) || req.Senha.Length < TamanhoMinimoDaSenha)
+        {
+            return BadRequest(SenhaFraca);
+        }
+
+        var email = req.Email.Trim().ToLowerInvariant();
+        // Conta como tentativa de entrar: a resposta abaixo diz se a senha é a da conta.
+        if (!_protecao.PodeTentar(email, EnderecoDoCliente.Chave(HttpContext)))
+        {
+            return StatusCode(StatusCodes.Status429TooManyRequests, LimitesDeAcesso.MuitosPedidos);
+        }
+
+        string? senhaHash = null;
+        (Tenant Empresa, Usuario Dono)? aberta = null;
+        while (aberta is null)
+        {
+            var contas = await ContasDe(email).ToListAsync(ct);
+            if (contas.Count(c => !string.IsNullOrWhiteSpace(c.SenhaHash)) >= CadastroDeEmpresaService.MaximoPorEmail)
+            {
+                throw new RegraDeNegocioException(
+                    "Este e-mail já abriu contas demais. Use outro para abrir mais uma empresa.", "CONTAS_DEMAIS");
+            }
+
+            // Só quem já sabe a senha fica sabendo que a conta existe. Para os outros o cadastro
+            // segue: o mesmo e-mail pode ter mais de uma empresa.
+            if ((await _protecao.QuemConfereAsync(contas, req.Senha, ct)).Count > 0)
+            {
+                return Conflict(new ErroApi(
+                    "Este e-mail e esta senha já abrem uma conta. Entre por ela, ou escolha outra senha para "
+                    + "abrir outra empresa.", "JA_TEM_CONTA"));
+            }
+
+            // A senha é conferida fora da fila do cadastro, porque é caro. Volta nulo, e confere
+            // de novo, quando outra conta deste e-mail nasceu nesse meio tempo.
+            senhaHash ??= await _protecao.GerarHashAsync(req.Senha, ct);
+            aberta = await cadastro.AbrirAsync(
+                new NovaEmpresa(empresa, nome, email, senhaHash, contas.Select(c => c.Id).ToList(), req.FusoHorario), ct);
+        }
+
+        var (tenant, dono) = aberta.Value;
+        _contexto.UsuarioId = dono.Id;
+        dono.UltimoLoginEm = DateTimeOffset.UtcNow;
+        dono.UltimoLoginIp = _contexto.Ip;
+
+        var produto = ProdutoDaRequisicao(
+            req.Produto ?? Request.Headers[ContextoMiddleware.CabecalhoProduto].FirstOrDefault());
+        var refresh = await EmitirRefreshAsync(dono, produto, ct);
+        return Ok(MontarResposta(dono, tenant, produto, refresh));
     }
 
     /// <summary>
@@ -238,8 +309,7 @@ public class AuthController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(req.Senha) || req.Senha.Length < TamanhoMinimoDaSenha)
         {
-            return BadRequest(new ErroApi(
-                $"A senha precisa ter ao menos {TamanhoMinimoDaSenha} caracteres.", "SENHA_FRACA"));
+            return BadRequest(SenhaFraca);
         }
 
         var usuario = await ConvitePendenteAsync(req.Token, ct);
@@ -277,8 +347,22 @@ public class AuthController : ControllerBase
         return Ok(MontarResposta(usuario, tenant, produto, refresh));
     }
 
-    /// <summary>Tamanho mínimo da senha definida no aceite do convite.</summary>
+    /// <summary>Tamanho mínimo de uma senha nova, no cadastro e no aceite do convite.</summary>
     public const int TamanhoMinimoDaSenha = 8;
+
+    private static readonly ErroApi SenhaFraca =
+        new($"A senha precisa ter ao menos {TamanhoMinimoDaSenha} caracteres.", "SENHA_FRACA");
+
+    /// <summary>
+    /// As contas deste e-mail, com o que cada uma pode fazer. Desliga o filtro por empresa,
+    /// que quem chama religa ao saber qual é.
+    /// </summary>
+    private IQueryable<Usuario> ContasDe(string email)
+    {
+        _contexto.IgnorarFiltroDeTenant = true;
+        return CadastroDeEmpresaService.ContasDoEmail(_db, email)
+            .Include(u => u.Perfil!).ThenInclude(p => p.Permissoes);
+    }
 
     /// <summary>
     /// O usuário dono de um convite ainda válido. O banco guarda o SHA-256 do token, e a

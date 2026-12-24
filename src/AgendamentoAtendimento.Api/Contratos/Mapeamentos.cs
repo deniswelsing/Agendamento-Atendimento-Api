@@ -240,7 +240,7 @@ public static class Mapeamentos
         Math.Max(0, a.AssentosContratados - assentosEmUso),
         a.InicioCicloAtual, a.FimCicloAtual, a.ProximaCobranca, a.ValorUltimaCobrancaUsd,
         a.CancelamentoAgendado, a.Produtos.Where(p => p.Ativo).Select(p => p.ProdutoChave).ToList(),
-        a.GerenciamentoUrl, a.LiberaAcesso);
+        a.GerenciamentoUrl, a.LiberaAcesso, a.CobradaPeloPaddle, a.FimPeriodoDeGraca);
 
     public static CotacaoDto ParaDto(this DetalhePreco d) => new(
         "USD", d.Ciclo, d.AssentosTotais, d.AssentosIncluidos, d.AssentosAdicionais,

@@ -6,8 +6,9 @@ using Microsoft.AspNetCore.RateLimiting;
 namespace AgendamentoAtendimento.Api.Comum;
 
 /// <summary>
-/// Quantos pedidos uma mesma origem faz nas portas abertas: entrar e a página pública. A
-/// origem é <see cref="EnderecoDoCliente.Chave"/>, então depende do proxy bem configurado.
+/// Quantos pedidos uma mesma origem faz nas portas abertas: entrar, abrir conta e a página
+/// pública. A origem é <see cref="EnderecoDoCliente.Chave"/>, então depende do proxy bem
+/// configurado.
 ///
 /// Os números são folgados de propósito: uma empresa inteira, ou um bairro na mesma
 /// operadora de celular, sai por um IP só. `Limites:*` ajusta, e zero ou menos desliga.
@@ -26,6 +27,9 @@ public static class LimitesDeAcesso
 
     /// <summary>Marcar pela página pública, por empresa: `Limites:MarcacoesPorHora`.</summary>
     public const string Marcar = "marcar";
+
+    /// <summary>Abrir a conta de uma empresa: `Limites:CadastrosPorHora`.</summary>
+    public const string Cadastrar = "cadastrar";
 
     public static IServiceCollection AddLimitesDeAcesso(this IServiceCollection servicos, IConfiguration config)
     {
@@ -50,6 +54,7 @@ public static class LimitesDeAcesso
             Politica(Entrar, "Limites:EntrarPorMinuto", 20, TimeSpan.FromMinutes(1));
             Politica(Sessao, "Limites:SessaoPorMinuto", 120, TimeSpan.FromMinutes(1));
             Politica(Publico, "Limites:PublicoPorMinuto", 120, TimeSpan.FromMinutes(1));
+            Politica(Cadastrar, "Limites:CadastrosPorHora", 20, TimeSpan.FromHours(1));
             // Por empresa, com o slug na forma em que a página é achada: escrevê-lo de outro
             // jeito não abre uma conta nova.
             Politica(Marcar, "Limites:MarcacoesPorHora", 10, TimeSpan.FromHours(1),
