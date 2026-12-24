@@ -30,7 +30,10 @@ public sealed class ComprasNoPaddle
     /// </summary>
     private static readonly TimeSpan EsperaNoAviso = TimeSpan.FromSeconds(3);
 
-    /// <summary>Com que tipo a compra aberta aqui fica registrada, ao lado dos avisos.</summary>
+    /// <summary>
+    /// Com que tipo a compra aberta aqui fica registrada, ao lado dos avisos. `Processado` diz
+    /// que ela não está mais em aberto: virou assinatura ou deu lugar a outra.
+    /// </summary>
     private const string CompraAberta = "compra.aberta";
 
     private readonly AppDbContext _db;
@@ -83,8 +86,13 @@ public sealed class ComprasNoPaddle
 
         var emUso = await _assinaturas.AssentosEmUsoAsync(ct);
         var compra = await ConferirAsync(planoId, ciclo, Math.Max(pessoas, emUso), emUso, ct);
-        var transacao = await _paddle.CriarTransacaoAsync(
-            ItensDe(compra), atual.TenantId, _config.PaginaDePagamento, ct);
+        var itens = ItensDe(compra);
+        await using var trava = await _db.TentarTravarCompraAsync(ct)
+            ?? throw new RegraDeNegocioException(
+                "Uma compra desta empresa está sendo aberta agora. Espere um instante e tente de novo.",
+                "COMPRA_ABRINDO");
+        await EncerrarCompraAbertaAsync(atual, ct);
+        var transacao = await _paddle.CriarTransacaoAsync(itens, atual.TenantId, _config.PaginaDePagamento, ct);
 
         ConferirPreco(compra, transacao.Detalhes?.Totais, transacao.Id);
         if (transacao is not { Id: { Length: > 0 } id, Checkout.Url: { Length: > 0 } endereco })
@@ -101,7 +109,72 @@ public sealed class ComprasNoPaddle
             GatewayPagamento.Paddle, id, CompraAberta,
             JsonSerializer.Serialize(new { plano = compra.Plano.Codigo, ciclo = $"{compra.Ciclo}", pessoas = compra.Pessoas }),
             atual.TenantId, ct);
+        await trava.ConfirmarAsync(ct);
         return new PaddleCheckoutDto(endereco, id);
+    }
+
+    /// <summary>
+    /// Uma compra aberta por vez: quem deixou o pagamento aberto em outra aba e recomeçou só
+    /// consegue pagar a última. Pagas as duas, uma das assinaturas é cancelada sozinha, mas o
+    /// dinheiro dela só volta à mão, pelo painel do Paddle.
+    /// </summary>
+    private async Task EncerrarCompraAbertaAsync(Assinatura atual, CancellationToken ct)
+    {
+        var abertas = await _db.EventosGateway
+            .Where(e => e.TenantId == atual.TenantId && e.Gateway == GatewayPagamento.Paddle
+                && e.Tipo == CompraAberta && !e.Processado)
+            .ToListAsync(ct);
+        foreach (var aberta in abertas)
+        {
+            var compra = await CompraNoPaddleAsync(aberta.EventoExternoId, ct);
+            if (compra is { Status: "paid" or "completed" } && !await JaRendeuAsync(compra, atual, ct))
+            {
+                throw new RegraDeNegocioException(
+                    "Acabou de entrar um pagamento desta empresa. Espere um minuto e confira o plano: se ele não "
+                    + "mudar, fale com a gente antes de pagar de novo.", "PAGAMENTO_ENTRANDO");
+            }
+
+            if (compra is { Status: "draft" or "ready" })
+            {
+                await _paddle.CancelarTransacaoAsync(aberta.EventoExternoId, ct);
+            }
+
+            Encerrar(aberta, "Deu lugar a outra compra.");
+            await _db.SaveChangesAsync(ct);
+        }
+    }
+
+    /// <summary>
+    /// Nula quando o Paddle não a tem: a chave passou a ser de outra conta dele, e a compra
+    /// antiga não pode travar as novas. Qualquer outra recusa sobe: sem saber da anterior, abrir
+    /// mais uma deixaria dois links cobrando.
+    /// </summary>
+    private async Task<TransacaoPaddle?> CompraNoPaddleAsync(string transacaoId, CancellationToken ct)
+    {
+        try
+        {
+            return await _paddle.ObterTransacaoAsync(transacaoId, ct);
+        }
+        catch (RegraDeNegocioException ex) when (ex.Codigo == ClientePaddle.NaoAchou)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A compra paga já deu a assinatura que tinha de dar? Ou é a que a empresa tem aqui, ou é
+    /// uma que já acabou. Fora disso o aviso ainda está a caminho, e ela vai valer.
+    /// </summary>
+    private async Task<bool> JaRendeuAsync(TransacaoPaddle paga, Assinatura atual, CancellationToken ct) =>
+        paga.AssinaturaId is { } assinaturaId
+        && (assinaturaId == atual.PaddleSubscriptionId
+            || (await _paddle.ObterAssinaturaAsync(assinaturaId, ct)).Status == "canceled");
+
+    private static void Encerrar(EventoGateway compra, string? motivo)
+    {
+        compra.Processado = true;
+        compra.ProcessadoEm = DateTimeOffset.UtcNow;
+        compra.Erro = motivo;
     }
 
     /// <summary>
@@ -297,10 +370,11 @@ public sealed class ComprasNoPaddle
     }
 
     /// <summary>
-    /// A assinatura parou, e a empresa prefere seguir no plano gratuito a pagar de novo. Só
-    /// quando a equipe cabe nele: a Api não escolhe quem perde o acesso.
+    /// A assinatura parou, e a empresa prefere seguir no plano gratuito a pagar de novo. A Api
+    /// não escolhe quem perde o acesso: ou a equipe já cabe nele, ou quem pede diz que fica só
+    /// (<paramref name="soEste"/>), e os outros são desativados.
     /// </summary>
-    public async Task FicarNoGratuitoAsync(CancellationToken ct)
+    public async Task FicarNoGratuitoAsync(long? soEste, CancellationToken ct)
     {
         var atual = await AtualAsync(ct);
         ExigirParada(atual);
@@ -311,7 +385,8 @@ public sealed class ComprasNoPaddle
 
         // Sem trava nos assentos: com a assinatura parada ninguém convida nem reativa.
         var emUso = await _assinaturas.AssentosEmUsoAsync(ct);
-        if (!gratuito.Suporta(emUso))
+        var cabe = gratuito.Suporta(emUso);
+        if (!cabe && soEste is null)
         {
             throw new RegraDeNegocioException(
                 $"O plano {gratuito.Nome} é para {Pessoas(gratuito.LimiteUsuarios ?? 1)}, e a equipe tem {emUso}.",
@@ -328,6 +403,15 @@ public sealed class ComprasNoPaddle
         await using var trava = await _db.TravarAssentosAsync(ct);
         await _db.Entry(atual).ReloadAsync(ct);
         ExigirParada(atual);
+
+        if (!cabe)
+        {
+            // Desativar, e não remover: a agenda e o histórico deles ficam, e a volta a um plano
+            // pago é só reativar.
+            var saem = await _db.Usuarios.Where(u => u.Ativo && u.OcupaAssento && u.Id != soEste).ToListAsync(ct);
+            saem.ForEach(u => u.Ativo = false);
+            await _db.RevogarSessoesAsync(saem.ConvertAll(u => u.Id), ct);
+        }
 
         atual.PlanoId = gratuito.Id;
         atual.Plano = gratuito;
@@ -364,7 +448,8 @@ public sealed class ComprasNoPaddle
         // O aviso não tem usuário nem empresa no token. Ela vem da compra que esta Api abriu
         // ou, sem isso, da assinatura já ligada aqui. Aviso sem empresa é de outro produto da
         // mesma conta do Paddle, ou de uma compra que não saiu daqui: fica só registrado.
-        var tenantId = await EmpresaDaCompraAsync(evento.TransacaoId, ct)
+        var compraId = evento.TransacaoId;
+        var tenantId = await EmpresaDaCompraAsync(compraId, ct)
             ?? await EmpresaDaAssinaturaAsync(evento.AssinaturaId, ct);
         if (tenantId is not null && evento is { Tipo: EventoPaddle.Nascimento, Assinatura: { } nascida })
         {
@@ -391,6 +476,12 @@ public sealed class ComprasNoPaddle
                     registro.AssinaturaId = atual.Id;
                     registro.Processado = registro.Erro is null;
                     registro.ProcessadoEm = DateTimeOffset.UtcNow;
+                    if (evento.Tipo == EventoPaddle.Nascimento
+                        && await CompraDe(compraId).FirstOrDefaultAsync(ct) is { } compra)
+                    {
+                        Encerrar(compra, null);
+                    }
+
                     await _db.SaveChangesAsync(ct);
                 }
             }
@@ -698,11 +789,11 @@ public sealed class ComprasNoPaddle
     private async Task<long?> EmpresaDaCompraAsync(string? transacaoId, CancellationToken ct) =>
         transacaoId is null
             ? null
-            : await _db.EventosGateway.AsNoTracking()
-                .Where(e => e.Gateway == GatewayPagamento.Paddle && e.EventoExternoId == transacaoId
-                    && e.Tipo == CompraAberta)
-                .Select(e => e.TenantId)
-                .FirstOrDefaultAsync(ct);
+            : await CompraDe(transacaoId).Select(e => e.TenantId).FirstOrDefaultAsync(ct);
+
+    private IQueryable<EventoGateway> CompraDe(string? transacaoId) =>
+        _db.EventosGateway.Where(
+            e => e.Gateway == GatewayPagamento.Paddle && e.EventoExternoId == transacaoId && e.Tipo == CompraAberta);
 
     private async Task<long?> EmpresaDaAssinaturaAsync(string? assinaturaId, CancellationToken ct) =>
         assinaturaId is null

@@ -3,10 +3,12 @@ using AgendamentoAtendimento.Api.Autenticacao;
 using AgendamentoAtendimento.Api.Comum;
 using AgendamentoAtendimento.Api.Contratos;
 using AgendamentoAtendimento.Domain.Assinaturas;
+using AgendamentoAtendimento.Domain.Usuarios;
 using AgendamentoAtendimento.Infrastructure.Persistencia;
 using AgendamentoAtendimento.Infrastructure.Servicos;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
@@ -24,16 +26,18 @@ public class AssinaturaController : ControllerBaseApi
     private readonly IConfiguration _config;
     private readonly ConfiguracaoDoPaddle _paddle;
     private readonly ComprasNoPaddle _compras;
+    private readonly CacheDeAcesso _acessos;
 
     public AssinaturaController(
         AppDbContext db, AssinaturaService assinaturas, IConfiguration config,
-        ConfiguracaoDoPaddle paddle, ComprasNoPaddle compras)
+        ConfiguracaoDoPaddle paddle, ComprasNoPaddle compras, CacheDeAcesso acessos)
     {
         _db = db;
         _assinaturas = assinaturas;
         _config = config;
         _paddle = paddle;
         _compras = compras;
+        _acessos = acessos;
     }
 
     /// <summary>
@@ -44,7 +48,8 @@ public class AssinaturaController : ControllerBaseApi
     [AllowAnonymous]
     [EnableRateLimiting(LimitesDeAcesso.Publico)]
     [ResponseCache(Duration = 300)]
-    public async Task<ActionResult<VitrineDto>> Vitrine([FromQuery] int pessoas = 1, CancellationToken ct = default)
+    public async Task<ActionResult<VitrineDto>> Vitrine(
+        [FromServices] IEnviadorDeLembrete enviador, [FromQuery] int pessoas = 1, CancellationToken ct = default)
     {
         // O teto só evita uma conta sem sentido: nenhum plano com preço chega perto.
         pessoas = Math.Clamp(pessoas, 1, 1000);
@@ -53,7 +58,8 @@ public class AssinaturaController : ControllerBaseApi
         return Ok(new VitrineDto(
             "USD", pessoas,
             CatalogoRecursos.Todos
-                .Select(r => new RecursoDaVitrineDto(r.Chave, r.Nome, r.Grupo, r.Descricao, r.Disponivel)).ToList(),
+                .Select(r => new RecursoDaVitrineDto(
+                    r.Chave, r.Nome, r.Grupo, r.Descricao, Existe(r.Chave, r.Disponivel, enviador))).ToList(),
             planos.Select(p => new PlanoDaVitrineDto(
                 p.Id, p.Codigo, p.Nome, p.Descricao, p.UsuariosIncluidos, p.LimiteUsuarios,
                 p.Gratuito, p.IsCustom || p.PrecoMensalUsd is null || p.PrecoAnualUsd is null,
@@ -86,7 +92,8 @@ public class AssinaturaController : ControllerBaseApi
     /// </summary>
     [HttpGet("recursos")]
     [Authorize]
-    public async Task<ActionResult<IReadOnlyList<GrupoRecursosDto>>> Recursos(CancellationToken ct)
+    public async Task<ActionResult<IReadOnlyList<GrupoRecursosDto>>> Recursos(
+        [FromServices] IEnviadorDeLembrete enviador, CancellationToken ct)
     {
         var planos = await _db.Planos
             .AsNoTracking().Where(p => p.Ativo).OrderBy(p => p.Ordem).ToListAsync(ct);
@@ -99,12 +106,20 @@ public class AssinaturaController : ControllerBaseApi
         }
 
         var grupos = Mapeamentos.CatalogoPara(plano, planos)
+            .Select(r => r with { Disponivel = Existe(r.Chave, r.Disponivel, enviador) })
             .GroupBy(r => r.Grupo)
             .Select(g => new GrupoRecursosDto(g.Key, g.ToList()))
             .ToList();
 
         return Ok(grupos);
     }
+
+    /// <summary>
+    /// O recurso funciona nesta instalação? Sem canal de envio o lembrete só vai para o log, e
+    /// nem quem compra nem quem já paga pode ler que o e-mail sai.
+    /// </summary>
+    private static bool Existe(string chave, bool disponivel, IEnviadorDeLembrete enviador) =>
+        disponivel && (chave != CatalogoRecursos.LembreteEmail || enviador is not EnviadorDeLembreteEmLog);
 
     [HttpGet("atual")]
     [RequerPermissao("assinatura.ver")]
@@ -205,13 +220,24 @@ public class AssinaturaController : ControllerBaseApi
 
     /// <summary>
     /// Segue no plano gratuito quando a assinatura parou. Responde `EQUIPE_NAO_CABE` se há
-    /// mais gente ativa do que ele aceita.
+    /// mais gente ativa do que ele aceita; com `soComigo`, um administrador segue sozinho e
+    /// desativa os outros, porque a tela do time também parou.
     /// </summary>
     [HttpPost("gratuito")]
     [RequerPermissao("assinatura.alterar")]
-    public async Task<ActionResult<AssinaturaDto>> FicarNoGratuito(CancellationToken ct)
+    public async Task<ActionResult<AssinaturaDto>> FicarNoGratuito(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] FicarNoGratuitoRequest? req, CancellationToken ct)
     {
-        await _compras.FicarNoGratuitoAsync(ct);
+        var soComigo = req?.SoComigo == true;
+        // Entre os outros há administradores, e a empresa não pode ficar sem nenhum.
+        if (soComigo && !Permissoes.Permite(PermissoesDoUsuario, Permissoes.Coringa))
+        {
+            throw new RegraDeNegocioException(
+                "Só um administrador pode tirar o acesso do resto do time.", "SO_ADMINISTRADOR");
+        }
+
+        await _compras.FicarNoGratuitoAsync(soComigo ? UsuarioId : null, ct);
+        _acessos.InvalidarEmpresa(TenantId);
         return Ok(await RelerAsync(ct));
     }
 

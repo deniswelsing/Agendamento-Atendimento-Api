@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using AgendamentoAtendimento.Api.Autenticacao;
 using AgendamentoAtendimento.Api.Comum;
 using AgendamentoAtendimento.Api.Controllers;
 using AgendamentoAtendimento.Domain.Assinaturas;
@@ -104,7 +105,7 @@ internal sealed class PaddleDeTeste : HttpMessageHandler
 
     public AssinaturaController Controller(
         AppDbContext db, ContextoAtual contexto, CacheDeAssinatura? cache = null,
-        IDictionary<string, string?>? config = null)
+        IDictionary<string, string?>? config = null, CacheDeAcesso? acessos = null)
     {
         var configuracao = new ConfigurationBuilder()
             .AddInMemoryCollection(config ?? new Dictionary<string, string?>()).Build();
@@ -114,7 +115,8 @@ internal sealed class PaddleDeTeste : HttpMessageHandler
             db, contexto, assinaturas,
             new ClientePaddle(new HttpClient(this, false), paddle, NullLogger<ClientePaddle>.Instance),
             paddle, NullLogger<ComprasNoPaddle>.Instance);
-        return new AssinaturaController(db, assinaturas, configuracao, paddle, compras)
+        return new AssinaturaController(
+            db, assinaturas, configuracao, paddle, compras, acessos ?? new CacheDeAcesso())
         {
             ControllerContext = ContextoDoController.Com("*"),
         };

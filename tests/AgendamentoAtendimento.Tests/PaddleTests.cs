@@ -1,3 +1,5 @@
+using System.Text.Json;
+using AgendamentoAtendimento.Api.Autenticacao;
 using AgendamentoAtendimento.Api.Comum;
 using AgendamentoAtendimento.Api.Contratos;
 using AgendamentoAtendimento.Api.Controllers;
@@ -9,6 +11,7 @@ using AgendamentoAtendimento.Infrastructure.Servicos;
 using AgendamentoAtendimento.Infrastructure.Tenancy;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using static AgendamentoAtendimento.Tests.PaddleDeTeste;
 
 namespace AgendamentoAtendimento.Tests;
@@ -123,12 +126,13 @@ public class PaddleTests : IAsyncLifetime
         (await Assert.ThrowsAsync<RegraDeNegocioException>(acao)).Codigo!;
 
     private static T Corpo<T>(ActionResult<T> resposta) =>
-        Assert.IsType<T>(Assert.IsAssignableFrom<ObjectResult>(resposta.Result).Value);
+        Assert.IsAssignableFrom<T>(Assert.IsAssignableFrom<ObjectResult>(resposta.Result).Value);
 
     // ------------------------------------------------------------------------- comprar
 
-    private static string Transacao(string total, string moeda = "USD", string semImposto = "0") =>
-        Resposta("{\"id\":\"txn_1\",\"checkout\":{\"url\":\"https://painel.exemplo.com/pagamento?_ptxn=txn_1\"},"
+    private static string Transacao(
+        string total, string moeda = "USD", string semImposto = "0", string id = "txn_1") =>
+        Resposta("{\"id\":\"" + id + "\",\"checkout\":{\"url\":\"https://painel.exemplo.com/pagamento?_ptxn=" + id + "\"},"
             + "\"details\":{\"totals\":{\"subtotal\":\"" + semImposto + "\",\"total\":\"" + total
             + "\",\"currency_code\":\"" + moeda + "\"}}}");
 
@@ -215,6 +219,116 @@ public class PaddleTests : IAsyncLifetime
             Assinatura("sub_1", "past_due", 2, (PlatinumMensal, 1)));
         Assert.Equal("PAGAMENTO_ATRASADO", await RecusaAsync(outra));
         Assert.Empty(_paddle.Pedidos);
+    }
+
+    private static string Situacao(string compra, string status, string? assinatura = null) =>
+        Resposta(JsonSerializer.Serialize(new { id = compra, status, subscription_id = assinatura }));
+
+    private Task<PaddleCheckoutDto> AbrirPlatinumAsync() => CheckoutAsync(Platinum, "9900", "txn_1");
+
+    private async Task<PaddleCheckoutDto> CheckoutAsync(long plano, string total, string compra)
+    {
+        _paddle.Responder(Transacao(total, id: compra));
+        return Corpo(await Controller().CheckoutPaddle(
+            new PaddleCheckoutRequest(plano, CicloCobranca.Mensal, 1, ""), default));
+    }
+
+    [Fact]
+    public async Task Abrir_outra_compra_faz_a_anterior_deixar_de_cobrar()
+    {
+        await AbrirPlatinumAsync();
+        // Outra aba, outro plano. As duas páginas de pagar ficariam abertas ao mesmo tempo.
+        _paddle.Responder(Situacao("txn_1", "ready")).Responder(Situacao("txn_1", "canceled"));
+        await CheckoutAsync(Ultimate, "19900", "txn_2");
+
+        Assert.Equal(
+            new[] { "POST transactions", "GET transactions/txn_1", "PATCH transactions/txn_1", "POST transactions" },
+            _paddle.Pedidos.Select(p => p.Rota));
+        Assert.Equal("{\"status\":\"canceled\"}", _paddle.Pedidos[2].Corpo);
+
+        // A que já deu lugar a outra não é mais consultada. A que o Paddle não mostra (a chave
+        // passou a ser de outra conta) também não prende a empresa.
+        _paddle.Recusar("not_found");
+        await CheckoutAsync(Platinum, "9900", "txn_3");
+        Assert.Equal("GET transactions/txn_2", _paddle.Pedidos[4].Rota);
+        Assert.Equal("txn_3", (await _db.EventosGateway.SingleAsync(e => !e.Processado)).EventoExternoId);
+    }
+
+    [Theory]
+    [InlineData("paid")]
+    [InlineData("completed")]
+    public async Task Com_um_pagamento_que_acabou_de_entrar_nao_se_abre_outro(string situacao)
+    {
+        await AbrirPlatinumAsync();
+        // Pago numa aba, e o aviso ainda não chegou: aqui a empresa continua no plano gratuito.
+        _paddle.Responder(Situacao("txn_1", situacao));
+
+        Assert.Equal("PAGAMENTO_ENTRANDO", await RecusaAsync(() => Controller().CheckoutPaddle(
+            new PaddleCheckoutRequest(Ultimate, CicloCobranca.Mensal, 1, ""), default)));
+        Assert.Equal(2, _paddle.Pedidos.Count);
+    }
+
+    /// <summary>
+    /// Paga antes de as compras serem fechadas pelo aviso, ou com o aviso perdido: a linha ficou
+    /// em aberto para sempre, e não pode travar todas as compras seguintes.
+    /// </summary>
+    [Theory]
+    [InlineData("sub_1", null)]
+    [InlineData("sub_9", "canceled")]
+    [InlineData("sub_9", "active")]
+    [InlineData(null, null)]
+    public async Task Compra_paga_so_trava_a_nova_enquanto_ainda_pode_virar_um_plano(
+        string? assinatura, string? noPaddle)
+    {
+        await ComprarAsync();
+        await AvisarAsync("evt_2", "subscription.canceled", Assinatura("sub_1", "canceled", 2));
+        var antiga = await _db.EventosGateway.SingleAsync(e => e.Tipo == "compra.aberta");
+        antiga.Processado = false;
+        await _db.SaveChangesAsync();
+        if (noPaddle is not null)
+        {
+            _paddle.Assinaturas[assinatura!] = Assinatura(assinatura!, noPaddle, 3);
+        }
+
+        _paddle.Responder(Situacao(antiga.EventoExternoId, "completed", assinatura));
+        if (assinatura is null || noPaddle == "active")
+        {
+            Assert.Equal("PAGAMENTO_ENTRANDO", await RecusaAsync(() => Controller().CheckoutPaddle(
+                new PaddleCheckoutRequest(Ultimate, CicloCobranca.Mensal, 1, ""), default)));
+            Assert.False(antiga.Processado);
+            return;
+        }
+
+        await CheckoutAsync(Ultimate, "19900", "txn_2");
+        Assert.Equal("txn_2", (await _db.EventosGateway.SingleAsync(e => !e.Processado)).EventoExternoId);
+    }
+
+    /// <summary>Sem saber da anterior, abrir outra deixaria dois links cobrando.</summary>
+    [Theory]
+    [InlineData("internal_error")]
+    [InlineData("forbidden")]
+    [InlineData("too_many_requests")]
+    public async Task Sem_saber_da_compra_anterior_nao_se_abre_outra(string erro)
+    {
+        await AbrirPlatinumAsync();
+        _paddle.Recusar(erro);
+
+        Assert.Equal("PADDLE_RECUSOU", await RecusaAsync(() => Controller().CheckoutPaddle(
+            new PaddleCheckoutRequest(Ultimate, CicloCobranca.Mensal, 1, ""), default)));
+        Assert.Equal("GET transactions/txn_1", _paddle.Pedidos[^1].Rota);
+        Assert.Equal("txn_1", (await _db.EventosGateway.SingleAsync(e => !e.Processado)).EventoExternoId);
+    }
+
+    [Fact]
+    public async Task Quem_cancelou_assina_de_novo_sem_esbarrar_na_compra_antiga()
+    {
+        await ComprarAsync();
+        await AvisarAsync("evt_2", "subscription.canceled", Assinatura("sub_1", "canceled", 2));
+
+        await CheckoutAsync(Ultimate, "19900", "txn_2");
+
+        // A primeira compra está paga há tempos: perguntar por ela diria que há um pagamento entrando.
+        Assert.Equal("POST transactions", Assert.Single(_paddle.Pedidos).Rota);
     }
 
     [Fact]
@@ -689,17 +803,17 @@ public class PaddleTests : IAsyncLifetime
     public async Task Parada_a_empresa_de_uma_pessoa_segue_no_gratuito()
     {
         await ComprarAsync();
-        Assert.Equal("ASSINATURA_VALENDO", await RecusaAsync(() => Controller().FicarNoGratuito(default)));
+        Assert.Equal("ASSINATURA_VALENDO", await RecusaAsync(() => Controller().FicarNoGratuito(null, default)));
 
         await AvisarAsync("evt_2", "subscription.paused", Assinatura("sub_1", "paused", 2));
         await EquipeAsync(2);
-        Assert.Equal("EQUIPE_NAO_CABE", await RecusaAsync(() => Controller().FicarNoGratuito(default)));
+        Assert.Equal("EQUIPE_NAO_CABE", await RecusaAsync(() => Controller().FicarNoGratuito(null, default)));
 
         (await _db.Usuarios.OrderBy(u => u.Id).LastAsync()).Ativo = false;
         await _db.SaveChangesAsync();
         // Pausada, ela voltaria a cobrar um dia: é cancelada no Paddle antes.
         _paddle.Responder(Resposta("{}"));
-        var dto = Corpo(await Controller().FicarNoGratuito(default));
+        var dto = Corpo(await Controller().FicarNoGratuito(null, default));
 
         Assert.Equal(("BASIC", 1, true, false),
             (dto.Plano.Codigo, dto.AssentosContratados, dto.LiberaAcesso, dto.CobradaPeloPaddle));
@@ -708,6 +822,40 @@ public class PaddleTests : IAsyncLifetime
         // O aviso daquele cancelamento chega depois, e não para quem já está no gratuito.
         await AvisarAsync("evt_3", "subscription.canceled", Assinatura("sub_1", "canceled", 3));
         Assert.True((await AtualAsync()).LiberaAcesso);
+    }
+
+    [Fact]
+    public async Task Parada_o_administrador_segue_sozinho_no_gratuito_e_os_outros_perdem_o_acesso()
+    {
+        await ComprarAsync();
+        await EquipeAsync(3);
+        await AvisarAsync("evt_2", "subscription.canceled", Assinatura("sub_1", "canceled", 2));
+        var ids = await _db.Usuarios.OrderBy(u => u.Id).Select(u => u.Id).ToListAsync();
+        foreach (var id in ids)
+        {
+            _db.RefreshTokens.Add(new RefreshToken
+            {
+                UsuarioId = id, TokenHash = $"h{id}", ExpiraEm = DateTimeOffset.UtcNow.AddDays(1), ProdutoOrigem = "x",
+            });
+        }
+        await _db.SaveChangesAsync();
+        var acessos = new CacheDeAcesso();
+        acessos.Guardar(1, ids[2], new AcessoDoUsuario(true, new[] { "*" }));
+        var controller = _paddle.Controller(_db, _contexto, _cache, Chaves(), acessos);
+
+        // Quem só cuida da assinatura não tira o acesso dos administradores.
+        controller.ControllerContext = ContextoDoController.Com(ids[0], "assinatura.alterar");
+        Assert.Equal("SO_ADMINISTRADOR",
+            await RecusaAsync(() => controller.FicarNoGratuito(new FicarNoGratuitoRequest(true), default)));
+
+        controller.ControllerContext = ContextoDoController.Com(ids[0], "*");
+        var dto = Corpo(await controller.FicarNoGratuito(new FicarNoGratuitoRequest(true), default));
+
+        Assert.Equal(("BASIC", 1, true), (dto.Plano.Codigo, dto.AssentosEmUso, dto.LiberaAcesso));
+        Assert.Equal(ids[0], (await _db.Usuarios.SingleAsync(u => u.Ativo)).Id);
+        // Saem de todos os aparelhos, e já na próxima requisição.
+        Assert.Equal(ids[0], (await _db.RefreshTokens.SingleAsync(t => t.RevogadoEm == null)).UsuarioId);
+        Assert.False(acessos.TentarObter(1, ids[2], out _));
     }
 
     [Fact]
@@ -723,7 +871,7 @@ public class PaddleTests : IAsyncLifetime
             await ComprarAsync("sub_2", 3);
         };
 
-        Assert.Equal("ASSINATURA_VALENDO", await RecusaAsync(() => Controller().FicarNoGratuito(default)));
+        Assert.Equal("ASSINATURA_VALENDO", await RecusaAsync(() => Controller().FicarNoGratuito(null, default)));
 
         Assert.Equal((Platinum, "sub_2"), ((await AtualAsync()).PlanoId, (await AtualAsync()).PaddleSubscriptionId));
     }
@@ -733,7 +881,7 @@ public class PaddleTests : IAsyncLifetime
     [Fact]
     public async Task A_vitrine_cota_para_o_numero_de_pessoas_e_diz_o_que_esta_a_venda()
     {
-        var vitrine = Corpo(await Controller().Vitrine(7));
+        var vitrine = Corpo(await Controller().Vitrine(SemCanal, 7));
 
         var platinum = vitrine.Planos.Single(p => p.Codigo == "PLATINUM");
         Assert.Equal((119m, 1188m), (platinum.Mensal.Total, platinum.Anual.Total));
@@ -744,9 +892,30 @@ public class PaddleTests : IAsyncLifetime
         // Falta o preço anual do Ultimate no Paddle: dizer que está à venda levaria a um erro.
         Assert.False(vitrine.Planos.Single(p => p.Codigo == "ULTIMATE").AVenda);
 
-        Assert.Equal(1000, Corpo(await Controller().Vitrine(int.MaxValue)).Pessoas);
-        Assert.Equal(1, Corpo(await Controller().Vitrine(-3)).Pessoas);
-        Assert.All(Corpo(await Controller(new Dictionary<string, string?>()).Vitrine()).Planos,
+        Assert.Equal(1000, Corpo(await Controller().Vitrine(SemCanal, int.MaxValue)).Pessoas);
+        Assert.Equal(1, Corpo(await Controller().Vitrine(SemCanal, -3)).Pessoas);
+        Assert.All(Corpo(await Controller(new Dictionary<string, string?>()).Vitrine(SemCanal)).Planos,
             p => Assert.False(p.AVenda));
     }
+
+    /// <summary>Nem quem compra nem quem já paga pode ler que sai um e-mail que ninguém manda.</summary>
+    [Fact]
+    public async Task O_lembrete_por_email_so_e_anunciado_com_canal_de_envio()
+    {
+        async Task<(bool NaVitrine, bool NoPlano)> AnunciaAsync(IEnviadorDeLembrete enviador)
+        {
+            var vitrine = Corpo(await Controller().Vitrine(enviador));
+            var doPlano = Corpo(await Controller().Recursos(enviador, CancellationToken.None));
+            return (
+                vitrine.Recursos.Single(r => r.Chave == CatalogoRecursos.LembreteEmail).Disponivel,
+                doPlano.SelectMany(g => g.Recursos)
+                    .Single(r => r.Chave == CatalogoRecursos.LembreteEmail).Disponivel);
+        }
+
+        Assert.Equal((false, false), await AnunciaAsync(SemCanal));
+        Assert.Equal((true, true), await AnunciaAsync(new EnviadorDeTeste()));
+    }
+
+    private static readonly IEnviadorDeLembrete SemCanal =
+        new EnviadorDeLembreteEmLog(NullLogger<EnviadorDeLembreteEmLog>.Instance);
 }

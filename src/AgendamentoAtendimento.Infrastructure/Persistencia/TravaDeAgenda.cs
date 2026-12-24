@@ -56,6 +56,9 @@ public static class TravaDeAgenda
     /// <summary>Espaço da trava de abrir conta: "CADA". É uma só para a Api inteira.</summary>
     public const int EspacoDoCadastro = 0x43414441;
 
+    /// <summary>Espaço da trava de abrir a compra da assinatura de uma empresa: "COMP".</summary>
+    public const int EspacoDaCompra = 0x434F4D50;
+
     public static async Task<TransacaoDaAgenda> TravarAgendaAsync(
         this AppDbContext db, CancellationToken ct = default)
     {
@@ -154,6 +157,47 @@ public static class TravaDeAgenda
     {
         ArgumentNullException.ThrowIfNull(db);
         return TravarAsync(db, EspacoDoCadastro, 0, ct);
+    }
+
+    /// <summary>
+    /// A trava de abrir a compra da assinatura da empresa do contexto, ou nula se outra compra
+    /// dela está sendo aberta agora. Sem ela, duas abas no mesmo instante não veriam a compra
+    /// uma da outra, e os dois links cobrariam.
+    /// </summary>
+    /// <remarks>
+    /// Não entra na fila, ao contrário das outras: quem a segura está conversando com o
+    /// Paddle, e cada clique esperando prenderia uma conexão do banco.
+    /// </remarks>
+    public static async Task<TransacaoDaAgenda?> TentarTravarCompraAsync(
+        this AppDbContext db, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsNpgsql())
+        {
+            return TransacaoDaAgenda.Nenhuma;
+        }
+
+        var tenantId = db.Contexto.TenantId
+            ?? throw new InvalidOperationException("Abrir uma compra exige um tenant no contexto.");
+        var transacao = await db.Database.BeginTransactionAsync(ct);
+        try
+        {
+            if (await db.Database.SqlQuery<bool>(
+                    $"SELECT pg_try_advisory_xact_lock({EspacoDaCompra}, {unchecked((int)tenantId)}) AS \"Value\"")
+                .SingleAsync(ct))
+            {
+                return new TransacaoDaAgenda(transacao);
+            }
+        }
+        catch
+        {
+            await transacao.DisposeAsync();
+            throw;
+        }
+
+        await transacao.DisposeAsync();
+        return null;
     }
 
     private static async Task<TransacaoDaAgenda> TravarAsync(

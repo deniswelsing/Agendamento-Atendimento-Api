@@ -82,7 +82,7 @@ public static class CatalogoRecursos
         new(ContratosESinal, "Contratos, pré-pagamento e sinal", GrupoGestao, 1, Disponivel: false),
 
         new(MultiUsuario, "Vários usuários no time", GrupoTime, 2,
-            "Cada usuário além dos inclusos entra na assinatura."),
+            "Cada pessoa além das que o plano inclui é cobrada à parte."),
         new(JornadaPorPessoa, "Jornada e folga por pessoa do time", GrupoTime, 2),
         new(PoliticaCancelamento, "Política de cancelamento e no-show", GrupoAgenda, 2, Disponivel: false),
         new(CartaoEmArquivo, "Cartão em arquivo", GrupoGestao, 2, Disponivel: false),
@@ -97,7 +97,7 @@ public static class CatalogoRecursos
             "Teto de atendimentos por dia, no total e por pessoa do time."),
 
         new(RelatoriosAvancados, "Relatórios avançados e lucratividade", GrupoGestao, 3, Disponivel: false),
-        new(Comissoes, "Comissões e folha do time", GrupoTime, 3,
+        new(Comissoes, "Folha do time e faixas de comissão", GrupoTime, 3,
             "Inclui comissão fixa e mais de uma faixa de valor-hora.", Disponivel: false),
         new(PontoDoTime, "Registro de ponto e horas do time", GrupoTime, 3, Disponivel: false),
         new(MultiUnidade, "Várias unidades", GrupoGestao, 3, Disponivel: false),

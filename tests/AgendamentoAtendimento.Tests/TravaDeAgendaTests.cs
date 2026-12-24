@@ -1,6 +1,11 @@
+using AgendamentoAtendimento.Api.Comum;
+using AgendamentoAtendimento.Api.Contratos;
+using AgendamentoAtendimento.Domain.Assinaturas;
+using AgendamentoAtendimento.Domain.MultiTenancy;
 using AgendamentoAtendimento.Infrastructure.Persistencia;
 using AgendamentoAtendimento.Infrastructure.Tenancy;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace AgendamentoAtendimento.Tests;
 
@@ -107,5 +112,87 @@ public class TravaDeAgendaTests
         await trava.DisposeAsync();
 
         Assert.True(await esperando >= soltouEm);
+    }
+
+    [Fact]
+    public async Task No_postgres_a_segunda_compra_da_empresa_nao_espera_a_vez()
+    {
+        if (string.IsNullOrWhiteSpace(Conexao))
+        {
+            return;
+        }
+
+        await using var primeira = NoPostgres(1);
+        await using var segunda = NoPostgres(1);
+        await using var outraEmpresa = NoPostgres(2);
+
+        await using (var trava = await primeira.TentarTravarCompraAsync())
+        {
+            Assert.NotNull(trava);
+            Assert.Null(await segunda.TentarTravarCompraAsync());
+            // Recusada, ela não fica com transação nem com conexão presa.
+            Assert.Null(segunda.Database.CurrentTransaction);
+            await using var dela = await outraEmpresa.TentarTravarCompraAsync();
+            Assert.NotNull(dela);
+
+            await trava.ConfirmarAsync();
+        }
+
+        await using var agora = await segunda.TentarTravarCompraAsync();
+        Assert.NotNull(agora);
+    }
+
+    /// <summary>
+    /// A rota de comprar usa mesmo a trava: sem ela, dois cliques no mesmo instante abririam dois
+    /// links de pagamento.
+    /// </summary>
+    [Fact]
+    public async Task No_postgres_comprar_no_meio_de_outra_compra_e_recusado()
+    {
+        if (string.IsNullOrWhiteSpace(Conexao))
+        {
+            return;
+        }
+
+        // Um banco só deste teste, criado e apagado por ele: aqui as tabelas são de verdade.
+        var banco = new NpgsqlConnectionStringBuilder(Conexao) { Database = $"agendamento_compra_{Guid.NewGuid():N}" };
+        var contexto = new ContextoAtual { TenantId = 1, UsuarioId = 1 };
+        AppDbContext NoBanco() =>
+            new(new DbContextOptionsBuilder<AppDbContext>()
+                .UseNpgsql(banco.ConnectionString).UseSnakeCaseNamingConvention().Options, contexto);
+
+        await using var primeira = NoBanco();
+        await using var segunda = NoBanco();
+        try
+        {
+            await primeira.Database.EnsureCreatedAsync();
+            primeira.Tenants.Add(new Tenant { Id = 1, Slug = "um", NomeEmpresa = "Um" });
+            var platinum = new Plano
+            {
+                Codigo = "PLATINUM", Nome = "Platinum", UsuariosIncluidos = 5, LimiteUsuarios = 25,
+                PrecoMensalUsd = 99m, PrecoAnualUsd = 948m,
+            };
+            primeira.Assinaturas.Add(new Assinatura
+            {
+                TenantId = 1, Gateway = GatewayPagamento.Manual, Status = StatusAssinatura.Ativa,
+                Plano = new Plano { Codigo = "BASIC", Nome = "Basic", UsuariosIncluidos = 1, LimiteUsuarios = 1 },
+            });
+            primeira.Planos.Add(platinum);
+            await primeira.SaveChangesAsync();
+
+            var paddle = new PaddleDeTeste();
+            Task ComprarAsync() => paddle.Controller(segunda, contexto, config: PaddleDeTeste.Chaves())
+                .CheckoutPaddle(new PaddleCheckoutRequest(platinum.Id, CicloCobranca.Mensal, 1, ""), default);
+
+            await using var trava = await primeira.TentarTravarCompraAsync();
+            var recusa = await Assert.ThrowsAsync<RegraDeNegocioException>(ComprarAsync);
+
+            Assert.Equal("COMPRA_ABRINDO", recusa.Codigo);
+            Assert.Empty(paddle.Pedidos);
+        }
+        finally
+        {
+            await primeira.Database.EnsureDeletedAsync();
+        }
     }
 }

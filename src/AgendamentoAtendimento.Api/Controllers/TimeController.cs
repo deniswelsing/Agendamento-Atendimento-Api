@@ -245,7 +245,7 @@ public class TimeController : ControllerBaseApi
                 // Desativar tira o acesso tanto quanto remover: o último administrador
                 // ativo não sai por aqui também.
                 await GarantirQueSobraAdminAsync(usuario, null, ct);
-                await RevogarSessoesAsync(usuario.Id, ct);
+                await _db.RevogarSessoesAsync(new[] { usuario.Id }, ct);
             }
 
             usuario.Ativo = ativo;
@@ -279,7 +279,7 @@ public class TimeController : ControllerBaseApi
 
         // Exclusão lógica: a trilha de auditoria e os agendamentos antigos continuam válidos.
         _db.Usuarios.Remove(usuario);
-        await RevogarSessoesAsync(usuario.Id, ct);
+        await _db.RevogarSessoesAsync(new[] { usuario.Id }, ct);
         await _db.SaveChangesAsync(ct);
         _acessos?.Invalidar(TenantId, usuario.Id);
         return NoContent();
@@ -297,22 +297,6 @@ public class TimeController : ControllerBaseApi
             throw new RegraDeNegocioException(
                 "Só um administrador pode conceder o perfil de administrador ou alterar um administrador.",
                 "SO_ADMINISTRADOR");
-        }
-    }
-
-    /// <summary>
-    /// Quem sai do time sai de todos os aparelhos: sem revogar, reativar a pessoa meses
-    /// depois devolvia a vida às sessões antigas. Grava junto com o SaveChanges de quem chama.
-    /// </summary>
-    private async Task RevogarSessoesAsync(long usuarioId, CancellationToken ct)
-    {
-        var agora = DateTimeOffset.UtcNow;
-        var abertas = await _db.RefreshTokens
-            .Where(t => t.UsuarioId == usuarioId && t.RevogadoEm == null && t.ExpiraEm > agora)
-            .ToListAsync(ct);
-        foreach (var sessao in abertas)
-        {
-            sessao.RevogadoEm = agora;
         }
     }
 

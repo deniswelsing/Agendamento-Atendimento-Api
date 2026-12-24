@@ -593,6 +593,9 @@ public sealed record PreviaDaTrocaDto(
 /// <summary>Páginas do Paddle, para abrir na hora: valem por pouco tempo.</summary>
 public sealed record GerenciarAssinaturaDto(string? TrocarCartaoUrl, string? CancelarUrl);
 
+/// <summary>`SoComigo`: quem pede fica, e o resto do time perde o acesso.</summary>
+public sealed record FicarNoGratuitoRequest(bool SoComigo);
+
 public sealed record PlayPurchaseRequest(
     string PurchaseToken, string ProductId, string? BasePlanId, long? PlanoId,
     CicloCobranca? Ciclo, int Quantidade, string TipoCompra);

@@ -18,6 +18,12 @@ public sealed record ItemPaddle(
 public sealed class ClientePaddle
 {
     /// <summary>
+    /// O que foi pedido não existe na conta desta chave. Separado das outras recusas porque é a
+    /// única que responde alguma coisa: as outras só dizem que não deu para perguntar.
+    /// </summary>
+    public const string NaoAchou = "PADDLE_NAO_ACHOU";
+
+    /// <summary>
     /// Folgado porque trocar de plano cobra a diferença na hora: a resposta só vem depois de o
     /// banco do cliente responder.
     /// </summary>
@@ -56,6 +62,14 @@ public sealed class ClientePaddle
             checkout = paginaDePagamento is null ? null : new { url = paginaDePagamento },
         }, ct);
 
+    public Task<TransacaoPaddle> ObterTransacaoAsync(string transacaoId, CancellationToken ct) =>
+        EnviarAsync<TransacaoPaddle>(HttpMethod.Get, CaminhoDaTransacao(transacaoId), null, ct);
+
+    /// <summary>O link de pagar deixa de cobrar. Só vale para a que ninguém pagou ainda.</summary>
+    public Task CancelarTransacaoAsync(string transacaoId, CancellationToken ct) =>
+        EnviarAsync<TransacaoPaddle>(
+            HttpMethod.Patch, CaminhoDaTransacao(transacaoId), new { status = "canceled" }, ct);
+
     public Task<AssinaturaPaddle> ObterAssinaturaAsync(string assinaturaId, CancellationToken ct) =>
         EnviarAsync<AssinaturaPaddle>(HttpMethod.Get, Caminho(assinaturaId), null, ct);
 
@@ -84,6 +98,9 @@ public sealed class ClientePaddle
 
     private static string Caminho(string assinaturaId) =>
         $"subscriptions/{Uri.EscapeDataString(assinaturaId)}";
+
+    private static string CaminhoDaTransacao(string transacaoId) =>
+        $"transactions/{Uri.EscapeDataString(transacaoId)}";
 
     /// <summary>Vão todos os itens, e não só o que mudou: o que falta na lista sai da assinatura.</summary>
     private static object Troca(IReadOnlyList<ItemPaddle> itens) => new
@@ -142,6 +159,8 @@ public sealed class ClientePaddle
             new RegraDeNegocioException(
                 "A assinatura está sendo renovada agora. Tente de novo daqui a pouco.",
                 "ASSINATURA_OCUPADA"),
+        "not_found" => new RegraDeNegocioException(
+            "O sistema de pagamento não encontrou essa cobrança. Fale com a gente.", NaoAchou),
         _ => new RegraDeNegocioException(
             "O sistema de pagamento não aceitou o pedido. Nada foi cobrado.", "PADDLE_RECUSOU"),
     };

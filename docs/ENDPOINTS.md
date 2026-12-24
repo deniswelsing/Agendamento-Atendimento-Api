@@ -688,7 +688,7 @@ GET  /api/assinatura/recursos
 GET  /api/assinatura/atual
 POST /api/assinatura/cotacao        { planoId, ciclo, assentos }
 PUT  /api/assinatura/assentos       { assentos }              -> só REDUZ
-POST /api/assinatura/gratuito                                 -> segue no plano gratuito
+POST /api/assinatura/gratuito       { soComigo }? (corpo opcional) -> segue no plano gratuito
 GET  /api/assinatura/paddle/pagina                            (anônimo) -> { token, ambiente }
 POST /api/assinatura/paddle/checkout      { planoId, ciclo, assentos, returnUrl } -> { checkoutUrl, transactionId }
 POST /api/assinatura/paddle/troca/previa  { planoId, ciclo, assentos }  -> { cotacao, moeda, cobrarAgora, credito, proximaCobranca }
@@ -733,8 +733,11 @@ quantidade. Nada muda na conta até o aviso do Paddle chegar. Recusas (**400**):
 | `ACIMA_DO_LIMITE` | mais pessoas do que o plano aceita |
 | `JA_ASSINA` | já há uma assinatura cobrando: outra compra cobraria em dobro. Use a troca |
 | `PAGAMENTO_ATRASADO` | a cobrança atual foi recusada: o caminho é trocar o cartão |
+| `PAGAMENTO_ENTRANDO` | uma compra desta empresa acabou de ser paga, e o aviso ainda não chegou |
+| `COMPRA_ABRINDO` | outra aba, ou outro administrador, está abrindo uma compra neste instante |
 | `PRECO_DIVERGENTE` | o preço no Paddle não é o da tabela de planos |
 | `PADDLE_RECUSOU`, `PADDLE_FORA_DO_AR` | o Paddle não aceitou, ou não respondeu |
+| `PADDLE_NAO_ACHOU` | o que foi pedido não existe na conta da chave configurada |
 
 **Trocar.** Com `cobradaPeloPaddle: true` em `atual`, mudar plano, ciclo ou número de pessoas é
 `paddle/troca`: a diferença é cobrada na hora, e pagamento recusado (`PAGAMENTO_RECUSADO`) não
@@ -761,21 +764,27 @@ efeito dele são gravados juntos: se algo falhar, a reentrega aplica. Todos fica
   tabela (o preço mudou depois da compra) mantém o plano e as vagas de quem já assina.
 - Os avisos chegam fora de ordem: o que tem `updated_at` mais velho que o estado gravado é
   ignorado, e uma assinatura que nasce é consultada no Paddle antes de valer.
-- Duas compras quase juntas: fica a mais nova, e a outra é cancelada no Paddle. Se ele não
-  aceitar, a rota responde erro, e a próxima entrega do aviso tenta de novo. Se as duas foram
-  pagas, a devolução é feita à mão, no painel dele: o log avisa.
+- **Uma compra aberta por vez**: `checkout` cancela no Paddle a que a empresa tinha aberto e
+  não pagou, e o link dela deixa de cobrar. É o que impede duas abas de pagarem duas vezes. Sem
+  conseguir perguntar pela anterior, não abre outra.
+- Duas compras pagas quase juntas: fica a mais nova, e a outra é cancelada no Paddle. Se ele não
+  aceitar, a rota responde erro, e a próxima entrega do aviso tenta de novo. A devolução é
+  feita à mão, no painel dele: o log avisa.
 
 **Parou.** Cancelada, suspensa ou com o prazo do atraso vencido, a Api responde **402**
-`ASSINATURA_INATIVA` em tudo, menos em `/api/assinatura/**`. De lá a empresa assina de novo ou,
-se a equipe couber, segue no plano gratuito com `POST /api/assinatura/gratuito`
-(`EQUIPE_NAO_CABE`, `ASSINATURA_VALENDO`, `SEM_PLANO_GRATUITO`).
+`ASSINATURA_INATIVA` em tudo, menos em `/api/assinatura/**`. De lá a empresa assina de novo ou
+segue no plano gratuito com `POST /api/assinatura/gratuito` (`ASSINATURA_VALENDO`,
+`SEM_PLANO_GRATUITO`). Se a equipe não couber nele (`EQUIPE_NAO_CABE`), um administrador pode
+mandar `{ "soComigo": true }`: ele fica, os outros são desativados e saem de todos os aparelhos.
+A agenda e o histórico deles continuam, e a volta a um plano pago é só reativá-los.
 
 ### A vitrine
 
 `GET /api/assinatura/vitrine?pessoas=` devolve os planos para quem não tem conta, com a cotação
 mensal e a anual já feitas para aquele número de pessoas (1 a 1000). `cabe` diz se o plano as
 aceita; `aVenda`, se dá para pagar por ele agora. Os recursos vêm uma vez só em `recursos` (com
-`disponivel: false` para o que ainda não existe), e cada plano lista as chaves dos seus.
+`disponivel: false` para o que ainda não existe e para o lembrete por e-mail numa instalação sem
+canal de envio), e cada plano lista as chaves dos seus.
 Responde com cache de 5 minutos.
 
 Preços em **USD**. A cotação é a fonte da verdade:
@@ -789,7 +798,8 @@ total anual  = preço do plano + max(0, assentos - usuáriosIncluídos) × US$ 1
 
 `GET /api/assinatura/planos` devolve, em cada plano, `recursos` (as chaves inclusas) e
 `catalogo` (o catálogo inteiro marcado item a item). `GET /api/assinatura/recursos` faz o
-mesmo para o plano atual, já agrupado, que é o formato da tela de assinatura.
+mesmo para o plano atual, já agrupado, que é o formato da tela de assinatura; como na vitrine, o
+lembrete por e-mail vem com `disponivel: false` numa instalação sem canal de envio.
 
 Os degraus acumulam — cada plano tem tudo do anterior:
 

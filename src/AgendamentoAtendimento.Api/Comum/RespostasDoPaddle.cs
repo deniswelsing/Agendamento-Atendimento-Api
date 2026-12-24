@@ -39,8 +39,12 @@ public sealed record AssinaturaPaddle(
     [property: JsonPropertyName("update_summary")] ResumoPaddle? Resumo,
     [property: JsonPropertyName("recurring_transaction_details")] DetalhesPaddle? DaquiEmDiante);
 
+/// <summary>
+/// Em `status`, `draft` e `ready` ainda esperam o pagamento; `paid` e `completed` já o têm.
+/// </summary>
 public sealed record TransacaoPaddle(
     [property: JsonPropertyName("id")] string? Id,
+    [property: JsonPropertyName("status")] string? Status,
     [property: JsonPropertyName("subscription_id")] string? AssinaturaId,
     [property: JsonPropertyName("billed_at")] DateTimeOffset? CobradaEm,
     [property: JsonPropertyName("checkout")] CheckoutPaddle? Checkout,

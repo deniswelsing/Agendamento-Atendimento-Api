@@ -50,7 +50,7 @@ public sealed class CacheDeAcesso
 
     public void Invalidar(long tenantId, long usuarioId) => _porUsuario.TryRemove((tenantId, usuarioId), out _);
 
-    /// <summary>As permissões de um perfil mudaram: vale para todos que o usam.</summary>
+    /// <summary>Mudou o acesso de vários de uma vez, como quando se edita um perfil.</summary>
     public void InvalidarEmpresa(long tenantId)
     {
         foreach (var chave in _porUsuario.Keys.Where(k => k.Tenant == tenantId))
